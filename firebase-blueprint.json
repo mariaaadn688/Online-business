@@ -1,0 +1,181 @@
+{
+  "entities": {
+    "JobOrder": {
+      "title": "JobOrder",
+      "description": "A customer job/service order submitted through Online business.",
+      "type": "object",
+      "properties": {
+        "orderCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^OB-[0-9]{3,6}$",
+          "description": "Human-readable order code such as OB-412."
+        },
+        "serviceId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Identifier of the chosen service."
+        },
+        "serviceName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Somali title of the selected service."
+        },
+        "serviceCategory": {
+          "type": "string",
+          "enum": ["maamul", "ganacsi", "suuqgeyn"],
+          "description": "Category key of the selected service."
+        },
+        "basePrice": {
+          "type": "number",
+          "description": "Base service price in USD."
+        },
+        "speedTier": {
+          "type": "string",
+          "enum": ["caadi", "degdeg"],
+          "description": "Delivery speed option."
+        },
+        "speedFee": {
+          "type": "number",
+          "description": "Additional fee for expedited delivery."
+        },
+        "totalPrice": {
+          "type": "number",
+          "description": "Total order amount in USD."
+        },
+        "estimatedDays": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "description": "Estimated completion duration."
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Full name of the customer."
+        },
+        "location": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "City, district, or location of the customer."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^[+0-9 ()-]{6,24}$",
+          "description": "Customer phone number."
+        },
+        "whatsapp": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^[+0-9 ()-]{6,24}$",
+          "description": "Customer WhatsApp number."
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional business or organization name."
+        },
+        "brief": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1500,
+          "description": "Brief description of the requested job."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["cusub", "socda", "dib_u_eegis", "dhammaaday"],
+          "description": "Current fulfillment status of the job order."
+        },
+        "assignedExpert": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Name of the specialist assigned to the order."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "description": "Firebase Auth UID of the customer who placed the order, or 'guest' for unauthenticated submissions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the order was last updated."
+        }
+      },
+      "required": [
+        "orderCode",
+        "serviceId",
+        "serviceName",
+        "serviceCategory",
+        "basePrice",
+        "speedTier",
+        "speedFee",
+        "totalPrice",
+        "estimatedDays",
+        "customerName",
+        "location",
+        "phone",
+        "whatsapp",
+        "companyName",
+        "brief",
+        "status",
+        "assignedExpert",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized business administrator allowed to view and update all job orders.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/JobOrder"
+      },
+      "description": "Collection of customer job orders with strict PII read/list isolation."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Admin role directory."
+    }
+  }
+}

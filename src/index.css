@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+@theme {
+  --color-primary: #00652C;
+  --color-on-primary: #FFFFFF;
+  --color-primary-container: #15803D;
+  --color-on-primary-container: #D3FFD5;
+  --color-secondary: #436648;
+  --color-on-secondary: #FFFFFF;
+  --color-secondary-container: #C4EDC6;
+  --color-on-secondary-container: #2D4E32;
+  --color-background: #FFFFFF;
+  --color-on-background: #181D17;
+  --color-surface: #F6FBF2;
+  --color-surface-container-lowest: #FFFFFF;
+  --color-surface-container-low: #F0F5EC;
+  --color-surface-container: #EAEFE6;
+  --color-surface-container-high: #E4EAE1;
+  --color-on-surface: #181D17;
+  --color-on-surface-variant: #3F493F;
+  --color-outline: #6F7A6E;
+  --color-outline-variant: #BECABC;
+  --color-error: #BA1A1A;
+  --color-error-container: #FFDAD6;
+  --color-on-error-container: #93000A;
+
+  --font-display: "Mulish", sans-serif;
+  --font-headline: "Mulish", sans-serif;
+  --font-body: "Radio Canada Big", sans-serif;
+  --font-mono: "Spline Sans Mono", monospace;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-body);
+    color: var(--color-on-background);
+    background-color: var(--color-background);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-headline);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

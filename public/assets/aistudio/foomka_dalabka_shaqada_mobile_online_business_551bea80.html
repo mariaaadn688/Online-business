@@ -1,0 +1,226 @@
+<!DOCTYPE html><html lang="so"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Foomka Dalabka Shaqada (Mobile) — Online business</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#00652C',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#15803D',
+        'on-primary-container': '#D3FFD5',
+        'secondary': '#436648',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#C4EDC6',
+        'on-secondary-container': '#496D4D',
+        'tertiary': '#97344A',
+        'on-tertiary': '#FFFFFF',
+        'tertiary-container': '#B64C62',
+        'on-tertiary-container': '#FFF1F1',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFDAD6',
+        'on-error-container': '#93000A',
+        'background': '#FFFFFF',
+        'on-background': '#181D17',
+        'surface': '#F6FBF2',
+        'surface-dim': '#D6DCD3',
+        'surface-bright': '#FFFFFF',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#F0F5EC',
+        'surface-container': '#EAEFE6',
+        'surface-container-high': '#E4EAE1',
+        'surface-container-highest': '#DFE4DB',
+        'on-surface': '#181D17',
+        'surface-variant': '#DAE6D7',
+        'on-surface-variant': '#3F493F',
+        'outline': '#6F7A6E',
+        'outline-variant': '#BECABC',
+        'inverse-surface': '#2C322C',
+        'inverse-on-surface': '#EDF2E9',
+        'inverse-primary': '#79DB8D',
+        'shadow': '#000000',
+        'scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Mulish"', 'sans-serif'],
+        'headline': ['"Mulish"', 'sans-serif'],
+        'title': ['"Mulish"', 'sans-serif'],
+        'body': ['"Radio Canada Big"', 'sans-serif'],
+        'label': ['"Radio Canada Big"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['48px', { lineHeight: '56px', letterSpacing: '-0.75px', fontWeight: '800' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.5px', fontWeight: '800' }],
+        'headline-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Mulish:wght@600;700;800&amp;family=Radio+Canada+Big:wght@400;500;600;700&amp;family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-[884px] flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Focused Mobile Task Flow Header -->
+    <header class="sticky top-0 z-40 bg-surface-container-lowest border-b border-outline-variant">
+      <div class="px-gutter-md h-16 flex items-center justify-between gap-gutter-sm">
+        <a href="../services-catalog-mobile/AdeegyadaMobile.html" class="inline-flex items-center gap-gutter-xs font-body text-label-lg text-on-surface-variant">
+          <span class="material-symbols-outlined text-title-lg" aria-hidden="true">arrow_back</span>
+          <span class="font-body text-label-lg" data-design-text-token="label-lg">Dib u noqo</span>
+        </a>
+        <span class="font-headline text-title-md text-on-surface" data-design-text-token="title-md">Dalabka Shaqada</span>
+        <span class="px-2.5 py-1 rounded-full bg-secondary-container text-on-secondary-container font-body text-label-sm" data-design-text-token="label-sm">Sugan</span>
+      </div>
+    </header>
+
+    <main class="flex-1 px-gutter-md py-gutter-lg flex flex-col gap-gutter-lg">
+      <div class="flex flex-col gap-gutter-xs">
+        <h1 class="font-headline text-headline-lg-mobile text-on-surface" data-design-text-token="headline-lg-mobile">Buuxi dalabka shaqada</h1>
+        <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Noo sheeg faahfaahinta mashruucaaga si aan u bilowno 24 saac gudahood.</p>
+      </div>
+
+      <form onsubmit="submitMobileOrder(event)" class="flex flex-col gap-gutter-lg">
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-md">
+          <h2 class="font-headline text-title-md text-on-surface" data-design-text-token="title-md">1. Xogta shaqada</h2>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-body text-label-lg text-on-surface" data-design-text-token="label-lg">Dooro adeegga</span>
+            <select id="m-pkg" onchange="updateMobileSummary()" class="w-full px-gutter-md py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-on-surface focus:border-primary focus:ring-1 focus:ring-primary font-body text-body-md">
+              <option value="280" data-name="Maamulka Kooxda &amp; Hawlaha">Maamulka Kooxda &amp; Hawlaha — $280</option>
+              <option value="450" data-name="Istiraatiijiyadda Ganacsiga">Istiraatiijiyadda Ganacsiga — $450</option>
+              <option value="320" data-name="Ololaha Suuqgeynta Dhijitaalka">Ololaha Suuqgeynta Dhijitaalka — $320</option>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-body text-label-lg text-on-surface" data-design-text-token="label-lg">Sharaxaadda mashruuca</span>
+            <textarea rows="3" required placeholder="Qor baahida kooxdaada..." class="w-full px-gutter-md py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:ring-1 focus:ring-primary font-body text-body-md"></textarea>
+          </label>
+
+          <div class="flex flex-col gap-gutter-xs">
+            <span class="font-body text-label-lg text-on-surface" data-design-text-token="label-lg">Xawaaraha fulinta</span>
+            <label class="flex items-center gap-gutter-sm p-3 rounded-md border border-outline-variant bg-surface">
+              <input type="radio" name="m-speed" value="0" checked onchange="updateMobileSummary()" class="text-primary focus:ring-primary">
+              <span class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Waqti caadi ah ($0)</span>
+            </label>
+            <label class="flex items-center gap-gutter-sm p-3 rounded-md border border-outline-variant bg-surface">
+              <input type="radio" name="m-speed" value="60" onchange="updateMobileSummary()" class="text-primary focus:ring-primary">
+              <span class="font-body text-body-md text-on-surface" data-design-text-token="body-md">Degdeg ah (+$60)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-md">
+          <h2 class="font-headline text-title-md text-on-surface" data-design-text-token="title-md">2. Xogta xiriirka</h2>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-body text-label-lg text-on-surface" data-design-text-token="label-lg">Magaca shirkadda</span>
+            <input type="text" required placeholder="Hilaac Trading Co." class="w-full px-gutter-md py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:ring-1 focus:ring-primary font-body text-body-md">
+          </label>
+
+          <label class="flex flex-col gap-gutter-xs">
+            <span class="font-body text-label-lg text-on-surface" data-design-text-token="label-lg">Telefoon / WhatsApp</span>
+            <input type="tel" required placeholder="+252 61 500 0000" class="w-full px-gutter-md py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:ring-1 focus:ring-primary font-body text-body-md">
+          </label>
+        </div>
+
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-lg p-gutter-md flex flex-col gap-gutter-md">
+          <div class="flex items-center justify-between">
+            <span class="font-body text-title-md text-on-surface" data-design-text-token="title-md">Wadarta guud</span>
+            <span id="m-total" class="font-headline text-headline-md text-primary tabular-nums" data-design-text-token="headline-md">$280</span>
+          </div>
+
+          <button type="submit" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full inline-flex items-center justify-center px-gutter-lg py-3 rounded-md bg-primary text-on-primary font-body text-label-lg hover:bg-primary-container">
+            <span class="font-body text-label-lg" data-design-text-token="label-lg">Xaqiiji oo dir dalabka</span>
+          </button>
+
+          <div id="m-success" hidden class="p-gutter-md rounded-md bg-secondary-container text-on-secondary-container flex flex-col gap-gutter-xs">
+            <span class="font-body text-label-lg" data-design-text-token="label-lg">Dalabkaaga waa la diiwaangeliyey!</span>
+            <a href="../client-dashboard-mobile/DashboardMacaamiishaMobile.html" class="font-body text-label-lg text-primary underline" data-design-text-token="label-lg">Tag Dashboard-ka →</a>
+          </div>
+        </div>
+      </form>
+    </main>
+
+  </div>
+
+  <script>
+    function updateMobileSummary() {
+      var pkg = parseInt(document.getElementById('m-pkg').value, 10) || 0;
+      var spdEl = document.querySelector('input[name="m-speed"]:checked');
+      var spd = spdEl ? parseInt(spdEl.value, 10) : 0;
+      document.getElementById('m-total').textContent = '$' + (pkg + spd);
+    }
+    function submitMobileOrder(e) {
+      e.preventDefault();
+      document.getElementById('m-success').hidden = false;
+    }
+  </script>
+
+
+</body></html>

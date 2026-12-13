@@ -1,0 +1,124 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'mariaaadn688@gmail.com'
+      );
+    }
+
+    function isValidOrderFields(data) {
+      return data.keys().hasAll([
+        'orderCode', 'serviceId', 'serviceName', 'serviceCategory',
+        'basePrice', 'speedTier', 'speedFee', 'totalPrice',
+        'estimatedDays', 'customerName', 'location', 'phone',
+        'whatsapp', 'companyName', 'brief', 'status',
+        'assignedExpert', 'ownerId', 'createdAt', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'orderCode', 'serviceId', 'serviceName', 'serviceCategory',
+        'basePrice', 'speedTier', 'speedFee', 'totalPrice',
+        'estimatedDays', 'customerName', 'location', 'phone',
+        'whatsapp', 'companyName', 'brief', 'status',
+        'assignedExpert', 'ownerId', 'createdAt', 'updatedAt'
+      ]);
+    }
+
+    function isValidOrderData(data) {
+      return isValidOrderFields(data)
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 12 && data.orderCode.matches('^OB-[0-9]{3,6}$')
+        && data.serviceId is string && data.serviceId.size() >= 2 && data.serviceId.size() <= 64 && data.serviceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.serviceName is string && data.serviceName.size() >= 2 && data.serviceName.size() <= 120
+        && data.serviceCategory in ['maamul', 'ganacsi', 'suuqgeyn']
+        && (data.basePrice is int || data.basePrice is float) && data.basePrice >= 0 && data.basePrice <= 50000
+        && data.speedTier in ['caadi', 'degdeg']
+        && (data.speedFee is int || data.speedFee is float) && (data.speedFee == 0 || data.speedFee == 60)
+        && (data.totalPrice is int || data.totalPrice is float) && data.totalPrice == data.basePrice + data.speedFee
+        && data.estimatedDays is string && data.estimatedDays.size() >= 2 && data.estimatedDays.size() <= 32
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 120
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 24 && data.phone.matches('^[+0-9 ()\\-]{6,24}$')
+        && data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 24 && data.whatsapp.matches('^[+0-9 ()\\-]{6,24}$')
+        && data.companyName is string && data.companyName.size() <= 100
+        && data.brief is string && data.brief.size() >= 5 && data.brief.size() <= 1500
+        && data.status in ['cusub', 'socda', 'dib_u_eegis', 'dhammaaday']
+        && data.assignedExpert is string && data.assignedExpert.size() >= 2 && data.assignedExpert.size() <= 80
+        && data.ownerId is string && data.ownerId.size() >= 3 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Admins directory: read own admin doc only; never client-writable
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    // Job Orders: strict PII isolation on read/list; validated creation
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+
+      allow list: if isSignedIn() && (
+        isAdmin() || existing().ownerId == request.auth.uid
+      );
+
+      allow create: if isValidId(orderId)
+        && isValidOrderData(incoming())
+        && incoming().status == 'cusub'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isVerified() && incoming().ownerId == request.auth.uid) ||
+          (request.auth == null && incoming().ownerId == 'guest')
+        );
+
+      allow update: if isValidId(orderId)
+        && isVerified()
+        && isValidOrderData(incoming())
+        && incoming().orderCode == existing().orderCode
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() || (
+            existing().ownerId == request.auth.uid
+            && existing().status != 'dhammaaday'
+            && incoming().status == existing().status
+            && incoming().assignedExpert == existing().assignedExpert
+            && incoming().diff(existing()).affectedKeys().hasOnly(['location', 'phone', 'whatsapp', 'brief', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+  }
+}
