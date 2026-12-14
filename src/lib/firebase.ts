@@ -105,3 +105,23 @@ export async function checkFirestoreAvailable(): Promise<boolean> {
 
   return firestoreCheckPromise;
 }
+
+export async function buildAdminHeaders(
+  adminToken: string,
+  extra: Record<string, string> = {},
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${adminToken}`,
+    ...extra,
+  };
+  try {
+    const idToken = auth.currentUser ? await auth.currentUser.getIdToken() : null;
+    if (idToken) {
+      headers['X-Firebase-Id-Token'] = idToken;
+    }
+  } catch {
+    // Keep existing Authorization header if token refresh throws transiently
+  }
+  return headers;
+}
+

@@ -53,16 +53,57 @@ interface AdminSession {
   role: 'admin';
   authMethod: 'google';
   email: string;
+  firebaseIdToken?: string;
   expiresAt: number;
 }
 
+function readAppletFirebaseConfig(): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  apiKey: string;
+} {
+  let projectId = 'strategic-calling-x6t0w';
+  let firestoreDatabaseId = 'ai-studio-9dbb1ac4-14e5-40b3-8c03-a24dc30f5a39';
+  let apiKey = '';
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+        apiKey?: string;
+      };
+      if (typeof cfg.projectId === 'string' && cfg.projectId.trim()) {
+        projectId = cfg.projectId.trim();
+      }
+      if (typeof cfg.firestoreDatabaseId === 'string' && cfg.firestoreDatabaseId.trim()) {
+        firestoreDatabaseId = cfg.firestoreDatabaseId.trim();
+      }
+      if (typeof cfg.apiKey === 'string' && cfg.apiKey.trim()) {
+        apiKey = cfg.apiKey.trim();
+      }
+    }
+  } catch {
+    // Fallback to configured defaults
+  }
+  return { projectId, firestoreDatabaseId, apiKey };
+}
+
 const ADMIN_EMAIL = 'mariaaadn688@gmail.com';
-const FIREBASE_PROJECT_ID = 'online-business-ec249';
+const APPLET_FIREBASE = readAppletFirebaseConfig();
+const FIREBASE_PROJECT_ID = APPLET_FIREBASE.projectId;
+const FIRESTORE_DATABASE_ID = APPLET_FIREBASE.firestoreDatabaseId;
 const ALLOWED_FIREBASE_PROJECT_IDS = new Set([
   FIREBASE_PROJECT_ID,
   'strategic-calling-x6t0w',
+  'online-business-ec249',
 ]);
-const FIRESTORE_DOC_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+const FIRESTORE_DB_ROOT = `projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}`;
+const FIRESTORE_DOC_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents`;
+const FIRESTORE_QUERY_URL = `${FIRESTORE_DOC_BASE}:runQuery`;
+const FIRESTORE_COMMIT_URL = `${FIRESTORE_DOC_BASE}:commit`;
+const LEGACY_EC249_DOC_BASE =
+  'https://firestore.googleapis.com/v1/projects/online-business-ec249/databases/(default)/documents';
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -224,12 +265,13 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 
 const activeSessions = new Map<string, AdminSession>();
 
-function createAdminSession(email: string): string {
+function createAdminSession(email: string, firebaseIdToken?: string): string {
   const token = crypto.randomBytes(32).toString('hex');
   activeSessions.set(token, {
     role: 'admin',
     authMethod: 'google',
     email,
+    firebaseIdToken,
     expiresAt: Date.now() + SESSION_TTL_MS,
   });
   return token;
@@ -242,6 +284,14 @@ function getBearerToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
+function getHeaderFirebaseIdToken(req: Request): string | undefined {
+  const raw = req.headers['x-firebase-id-token'];
+  if (typeof raw === 'string' && raw.split('.').length === 3) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 async function requireAdmin(
   req: Request,
   res: Response,
@@ -252,6 +302,8 @@ async function requireAdmin(
     res.status(401).json({ error: 'Fadlan ku gal akoonka maamulka.' });
     return;
   }
+
+  const headerIdToken = getHeaderFirebaseIdToken(req);
   const session = activeSessions.get(token);
   if (session) {
     if (session.expiresAt < Date.now()) {
@@ -259,15 +311,21 @@ async function requireAdmin(
       res.status(401).json({ error: 'Waqtigii gelitaanka wuu dhacay. Fadlan mar kale gal.' });
       return;
     }
+    if (headerIdToken) {
+      session.firebaseIdToken = headerIdToken;
+    }
+    res.locals.firebaseIdToken = headerIdToken || session.firebaseIdToken;
     next();
     return;
   }
 
   // Also allow a fresh Firebase ID token directly so server restarts never drop admin access
-  if (token.split('.').length === 3) {
+  const candidateJwt = token.split('.').length === 3 ? token : headerIdToken;
+  if (candidateJwt) {
     try {
-      const verified = await verifyFirebaseIdToken(token);
+      const verified = await verifyFirebaseIdToken(candidateJwt);
       if (verified.emailVerified && verified.email === ADMIN_EMAIL) {
+        res.locals.firebaseIdToken = candidateJwt;
         next();
         return;
       }
@@ -646,37 +704,50 @@ function fromFsFields(fields: Record<string, FsValue> | undefined): Record<strin
   return out;
 }
 
-async function fsListDocs(collectionName: string): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+function fsAuthHeaders(idToken?: string, json = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (json) headers['Content-Type'] = 'application/json';
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  return headers;
+}
+
+async function fsListDocs(
+  collectionName: string,
+  idToken?: string,
+): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  const res = await fetch(FIRESTORE_QUERY_URL, {
+    method: 'POST',
+    headers: fsAuthHeaders(idToken, true),
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: collectionName }],
+        limit: 200,
+      },
+    }),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Firestore query failed (${res.status}): ${errText}`);
+  }
+  const rows = (await res.json()) as Array<{ document?: FsDocument }>;
   const all: Array<{ id: string; data: Record<string, unknown> }> = [];
-  let pageToken = '';
-  for (let i = 0; i < 10; i++) {
-    const query = pageToken
-      ? `?pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
-      : '?pageSize=100';
-    const res = await fetch(`${FIRESTORE_DOC_BASE}/${collectionName}${query}`, {
-      method: 'GET',
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) {
-      throw new Error(`Firestore list failed (${res.status})`);
-    }
-    const json = (await res.json()) as {
-      documents?: FsDocument[];
-      nextPageToken?: string;
-    };
-    for (const doc of json.documents || []) {
-      const id = doc.name.split('/').pop() || '';
-      all.push({ id, data: fromFsFields(doc.fields) });
-    }
-    if (!json.nextPageToken) break;
-    pageToken = json.nextPageToken;
+  for (const row of rows) {
+    if (!row.document) continue;
+    const id = row.document.name.split('/').pop() || '';
+    all.push({ id, data: fromFsFields(row.document.fields) });
   }
   return all;
 }
 
-async function fsGetDoc(docPath: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, {
+async function fsGetDoc(
+  docPath: string,
+  idToken?: string,
+  baseUrl = FIRESTORE_DOC_BASE,
+): Promise<Record<string, unknown> | null> {
+  const res = await fetch(`${baseUrl}/${docPath}`, {
     method: 'GET',
+    headers: fsAuthHeaders(idToken, false),
     signal: AbortSignal.timeout(8000),
   });
   if (res.status === 404) return null;
@@ -685,10 +756,14 @@ async function fsGetDoc(docPath: string): Promise<Record<string, unknown> | null
   return fromFsFields(doc.fields);
 }
 
-async function fsSetDoc(docPath: string, obj: Record<string, unknown>): Promise<void> {
+async function fsSetDoc(
+  docPath: string,
+  obj: Record<string, unknown>,
+  idToken?: string,
+): Promise<void> {
   const res = await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: fsAuthHeaders(idToken, true),
     body: JSON.stringify({ fields: toFsFields(obj) }),
     signal: AbortSignal.timeout(10000),
   });
@@ -698,17 +773,129 @@ async function fsSetDoc(docPath: string, obj: Record<string, unknown>): Promise<
   }
 }
 
-async function fsDeleteDoc(docPath: string): Promise<void> {
-  await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, {
+async function fsDeleteDoc(docPath: string, idToken?: string): Promise<void> {
+  const res = await fetch(`${FIRESTORE_DOC_BASE}/${docPath}`, {
     method: 'DELETE',
+    headers: fsAuthHeaders(idToken, false),
     signal: AbortSignal.timeout(6000),
-  }).catch(() => {});
+  });
+  if (!res.ok && res.status !== 404) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Firestore delete failed (${res.status}): ${errText}`);
+  }
+}
+
+async function fsCommitCreateOrder(
+  order: JobOrder,
+  idToken?: string,
+): Promise<void> {
+  // Enforce exact 20-field blueprint + REQUEST_TIME timestamps matching firestore.rules
+  const fields = toFsFields({
+    orderCode: order.orderCode,
+    serviceId: order.serviceId,
+    serviceName: order.serviceName,
+    serviceCategory: order.serviceCategory,
+    basePrice: order.basePrice,
+    speedTier: order.speedTier,
+    speedFee: order.speedFee,
+    totalPrice: order.totalPrice,
+    estimatedDays: order.estimatedDays,
+    customerName: order.customerName,
+    location: order.location,
+    phone: order.phone,
+    whatsapp: order.whatsapp,
+    companyName: order.companyName,
+    brief: order.brief,
+    status: 'cusub',
+    assignedExpert: order.assignedExpert,
+    ownerId: order.ownerId,
+  });
+
+  const res = await fetch(FIRESTORE_COMMIT_URL, {
+    method: 'POST',
+    headers: fsAuthHeaders(idToken, true),
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: `${FIRESTORE_DB_ROOT}/documents/orders/${order.id}`,
+            fields,
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+          currentDocument: { exists: false },
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Firestore order create failed (${res.status}): ${errText}`);
+  }
+}
+
+async function fsCommitUpdateOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+  idToken?: string,
+): Promise<void> {
+  const res = await fetch(FIRESTORE_COMMIT_URL, {
+    method: 'POST',
+    headers: fsAuthHeaders(idToken, true),
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: `${FIRESTORE_DB_ROOT}/documents/orders/${orderId}`,
+            fields: {
+              status: { stringValue: status },
+            },
+          },
+          updateMask: { fieldPaths: ['status'] },
+          updateTransforms: [
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+          currentDocument: { exists: true },
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Firestore order update failed (${res.status}): ${errText}`);
+  }
+}
+
+async function fsReadLegacyDocs(
+  collectionName: string,
+): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  try {
+    const res = await fetch(`${LEGACY_EC249_DOC_BASE}/${collectionName}?pageSize=100`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { documents?: FsDocument[] };
+    return (json.documents || []).map((doc) => ({
+      id: doc.name.split('/').pop() || '',
+      data: fromFsFields(doc.fields),
+    }));
+  } catch {
+    return [];
+  }
 }
 
 async function savePersistentJobImage(
   buffer: Buffer,
   ext: 'png' | 'jpg' | 'webp',
   fixedId?: string,
+  idToken?: string,
 ): Promise<string> {
   const imageId = fixedId || `job_${crypto.randomUUID()}`;
   const mimeType = MIME_BY_EXT[ext];
@@ -717,26 +904,38 @@ async function savePersistentJobImage(
   const now = Date.now();
 
   if (base64.length <= CHUNK_SIZE) {
-    await fsSetDoc(`job_images/${imageId}`, {
-      mimeType,
-      ext,
-      totalChunks: 1,
-      data: base64,
-      updatedAtMs: now,
-    });
+    await fsSetDoc(
+      `job_images/${imageId}`,
+      {
+        mimeType,
+        ext,
+        totalChunks: 1,
+        data: base64,
+        updatedAtMs: now,
+      },
+      idToken,
+    );
   } else {
     const totalChunks = Math.ceil(base64.length / CHUNK_SIZE);
     for (let i = 0; i < totalChunks; i++) {
-      await fsSetDoc(`job_images/${imageId}_c${i}`, {
-        data: base64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
-      });
+      await fsSetDoc(
+        `job_images/${imageId}_c${i}`,
+        {
+          data: base64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+        },
+        idToken,
+      );
     }
-    await fsSetDoc(`job_images/${imageId}`, {
-      mimeType,
-      ext,
-      totalChunks,
-      updatedAtMs: now,
-    });
+    await fsSetDoc(
+      `job_images/${imageId}`,
+      {
+        mimeType,
+        ext,
+        totalChunks,
+        updatedAtMs: now,
+      },
+      idToken,
+    );
   }
 
   // Also warm local disk and in-memory cache
@@ -766,37 +965,50 @@ async function loadPersistentJobImage(
     }
   }
 
-  // Fetch from Firestore
-  const meta = await fsGetDoc(`job_images/${imageId}`);
-  if (!meta) return null;
-  const mimeType = typeof meta.mimeType === 'string' ? meta.mimeType : '';
-  const ext = EXT_BY_MIME[mimeType];
-  if (!ext) return null;
+  // Fetch from primary Firestore first, then read-only legacy fallback if not yet migrated
+  for (const baseUrl of [FIRESTORE_DOC_BASE, LEGACY_EC249_DOC_BASE]) {
+    try {
+      const meta = await fsGetDoc(`job_images/${imageId}`, undefined, baseUrl);
+      if (!meta) continue;
+      const mimeType = typeof meta.mimeType === 'string' ? meta.mimeType : '';
+      const ext = EXT_BY_MIME[mimeType];
+      if (!ext) continue;
 
-  const totalChunks = Number(meta.totalChunks) || 1;
-  let base64 = '';
-  if (totalChunks === 1 && typeof meta.data === 'string') {
-    base64 = meta.data;
-  } else {
-    for (let i = 0; i < totalChunks; i++) {
-      const chunkDoc = await fsGetDoc(`job_images/${imageId}_c${i}`);
-      if (!chunkDoc || typeof chunkDoc.data !== 'string') {
-        return null;
+      const totalChunks = Number(meta.totalChunks) || 1;
+      let base64 = '';
+      if (totalChunks === 1 && typeof meta.data === 'string') {
+        base64 = meta.data;
+      } else {
+        for (let i = 0; i < totalChunks; i++) {
+          const chunkDoc = await fsGetDoc(`job_images/${imageId}_c${i}`, undefined, baseUrl);
+          if (!chunkDoc || typeof chunkDoc.data !== 'string') {
+            base64 = '';
+            break;
+          }
+          base64 += chunkDoc.data;
+        }
       }
-      base64 += chunkDoc.data;
+
+      if (!base64) continue;
+      const buffer = Buffer.from(base64, 'base64');
+      imageMemoryCache.set(imageId, { buffer, mimeType });
+      const localPath = path.resolve(UPLOADS_DIR, `${imageId}.${ext}`);
+      if (localPath.startsWith(UPLOADS_DIR + path.sep)) {
+        fs.writeFileSync(localPath, buffer);
+      }
+      return { buffer, mimeType };
+    } catch {
+      // Try next source
     }
   }
 
-  const buffer = Buffer.from(base64, 'base64');
-  imageMemoryCache.set(imageId, { buffer, mimeType });
-  const localPath = path.resolve(UPLOADS_DIR, `${imageId}.${ext}`);
-  if (localPath.startsWith(UPLOADS_DIR + path.sep)) {
-    fs.writeFileSync(localPath, buffer);
-  }
-  return { buffer, mimeType };
+  return null;
 }
 
-async function deletePersistentJobImage(imageUrl?: string): Promise<void> {
+async function deletePersistentJobImage(
+  imageUrl?: string,
+  idToken?: string,
+): Promise<void> {
   if (!imageUrl) return;
   if (imageUrl.startsWith('/api/job-images/')) {
     const imageId = imageUrl.slice('/api/job-images/'.length);
@@ -806,10 +1018,10 @@ async function deletePersistentJobImage(imageUrl?: string): Promise<void> {
     const totalChunks = Number(meta?.totalChunks) || 1;
     if (totalChunks > 1) {
       for (let i = 0; i < totalChunks; i++) {
-        await fsDeleteDoc(`job_images/${imageId}_c${i}`);
+        await fsDeleteDoc(`job_images/${imageId}_c${i}`, idToken).catch(() => {});
       }
     }
-    await fsDeleteDoc(`job_images/${imageId}`);
+    await fsDeleteDoc(`job_images/${imageId}`, idToken).catch(() => {});
     for (const ext of ['jpg', 'png', 'webp'] as const) {
       const candidate = path.resolve(UPLOADS_DIR, `${imageId}.${ext}`);
       if (candidate.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(candidate)) {
@@ -853,6 +1065,37 @@ function normalizeServiceDoc(id: string, data: Record<string, unknown>): Service
       ? data.deliverables.filter((x): x is string => typeof x === 'string')
       : [],
   };
+}
+
+function buildValidFirestoreServiceDoc(
+  svc: ServicePackage,
+  sortOrder: number,
+  updatedAtMs = Date.now(),
+): Record<string, unknown> {
+  const deliverables =
+    svc.deliverables.length > 0
+      ? svc.deliverables.slice(0, 10)
+      : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'];
+  const docObj: Record<string, unknown> = {
+    id: svc.id,
+    title: svc.title.slice(0, 120),
+    subtitle: (svc.subtitle || svc.title).slice(0, 140),
+    description: (svc.description || svc.title).slice(0, 1000),
+    category: svc.category,
+    categoryLabel: svc.categoryLabel || CATEGORY_LABELS[svc.category],
+    price: Math.max(1, Math.min(50000, Math.round(svc.price || 1))),
+    durationDays: (svc.durationDays || '3 maalmood').slice(0, 32),
+    expertName: (svc.expertName || 'Online business').slice(0, 80),
+    expertRating: (svc.expertRating || '5.0/5').slice(0, 16),
+    deliverables,
+    sortOrder,
+    updatedAtMs,
+  };
+  if (svc.imageUrl) {
+    docObj.imageUrl = svc.imageUrl.slice(0, 500);
+    docObj.imageAlt = (svc.imageAlt || svc.title).slice(0, 200);
+  }
+  return docObj;
 }
 
 function normalizeOrderDoc(id: string, data: Record<string, unknown>): JobOrder | null {
@@ -905,21 +1148,43 @@ function normalizeOrderDoc(id: string, data: Record<string, unknown>): JobOrder 
   };
 }
 
-let migrationPromise: Promise<void> | null = null;
+let primaryMigrationPromise: Promise<void> | null = null;
 
-async function migrateLocalToFirestore(): Promise<void> {
-  if (migrationPromise) return migrationPromise;
-  migrationPromise = (async () => {
+async function syncToPrimaryFirestore(idToken: string): Promise<void> {
+  if (primaryMigrationPromise) return primaryMigrationPromise;
+  primaryMigrationPromise = (async () => {
     try {
-      const localServices = readJsonFile<ServicePackage[]>(SERVICES_FILE, DEFAULT_SERVICES);
-      const fsDocs = await fsListDocs('services');
+      // 1) Migrate services + job_images if primary Firestore /services is empty
+      const primaryServices = await fsListDocs('services');
+      if (primaryServices.length === 0) {
+        const legacyDocs = await fsReadLegacyDocs('services');
+        const legacyServices = legacyDocs
+          .map((d) => ({
+            svc: normalizeServiceDoc(d.id, d.data),
+            sortOrder: typeof d.data.sortOrder === 'number' ? d.data.sortOrder : 0,
+          }))
+          .filter((x): x is { svc: ServicePackage; sortOrder: number } => x.svc !== null);
 
-      if (fsDocs.length === 0) {
-        // Seed Firestore with existing local services & upload any local /uploads/ photos
-        const migratedServices: ServicePackage[] = [];
-        for (let i = 0; i < localServices.length; i++) {
-          const svc = { ...localServices[i] };
-          if (svc.imageUrl && svc.imageUrl.startsWith('/uploads/')) {
+        const localServices = readJsonFile<ServicePackage[]>(SERVICES_FILE, DEFAULT_SERVICES);
+        const sourceList: Array<{ svc: ServicePackage; sortOrder: number }> =
+          legacyServices.length > 0
+            ? legacyServices
+            : localServices.map((svc, idx) => ({ svc, sortOrder: idx }));
+
+        const migrated: ServicePackage[] = [];
+        for (const item of sourceList) {
+          const svc = { ...item.svc };
+          if (svc.imageUrl && svc.imageUrl.startsWith('/api/job-images/')) {
+            const imageId = svc.imageUrl.slice('/api/job-images/'.length);
+            const existingMeta = await fsGetDoc(`job_images/${imageId}`).catch(() => null);
+            if (!existingMeta) {
+              const asset = await loadPersistentJobImage(imageId);
+              if (asset) {
+                const ext = EXT_BY_MIME[asset.mimeType] || 'jpg';
+                await savePersistentJobImage(asset.buffer, ext, imageId, idToken);
+              }
+            }
+          } else if (svc.imageUrl && svc.imageUrl.startsWith('/uploads/')) {
             const fileName = svc.imageUrl.slice('/uploads/'.length);
             const resolved = path.resolve(UPLOADS_DIR, fileName);
             if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
@@ -927,63 +1192,53 @@ async function migrateLocalToFirestore(): Promise<void> {
               const ext = detectImageExtension(buf);
               if (ext) {
                 const baseId = fileName.replace(/\.(png|jpe?g|webp)$/i, '');
-                svc.imageUrl = await savePersistentJobImage(buf, ext, baseId);
+                svc.imageUrl = await savePersistentJobImage(buf, ext, baseId, idToken);
               }
             }
           }
-          await fsSetDoc(`services/${svc.id}`, {
-            ...svc,
-            sortOrder: i,
-            updatedAtMs: Date.now(),
-          });
-          migratedServices.push(svc);
+          await fsSetDoc(
+            `services/${svc.id}`,
+            buildValidFirestoreServiceDoc(svc, item.sortOrder),
+            idToken,
+          );
+          migrated.push(svc);
         }
-        writeJsonAtomic(SERVICES_FILE, migratedServices);
-      } else {
-        // Check if any Firestore service still references a local /uploads/ path we have on disk
-        for (const doc of fsDocs) {
-          const imageUrl = typeof doc.data.imageUrl === 'string' ? doc.data.imageUrl : '';
-          if (imageUrl.startsWith('/uploads/')) {
-            const fileName = imageUrl.slice('/uploads/'.length);
-            const resolved = path.resolve(UPLOADS_DIR, fileName);
-            if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
-              const buf = fs.readFileSync(resolved);
-              const ext = detectImageExtension(buf);
-              if (ext) {
-                const baseId = fileName.replace(/\.(png|jpe?g|webp)$/i, '');
-                const persistentUrl = await savePersistentJobImage(buf, ext, baseId);
-                await fsSetDoc(`services/${doc.id}`, {
-                  ...doc.data,
-                  imageUrl: persistentUrl,
-                  updatedAtMs: Date.now(),
-                });
-              }
-            }
-          }
+        if (migrated.length > 0) {
+          writeJsonAtomic(SERVICES_FILE, migrated);
         }
       }
 
-      // Sync any local orders into Firestore if missing
-      const localOrders = readJsonFile<JobOrder[]>(ORDERS_FILE, []);
-      if (localOrders.length > 0) {
-        const fsOrderDocs = await fsListDocs('orders');
-        const fsOrderIds = new Set(fsOrderDocs.map((d) => d.id));
-        for (const o of localOrders) {
-          if (!fsOrderIds.has(o.id)) {
-            await fsSetDoc(`orders/${o.id}`, { ...o });
+      // 2) Migrate orders from local disk + legacy read-only source if missing in primary Firestore
+      const primaryOrders = await fsListDocs('orders', idToken);
+      const primaryOrderIds = new Set(primaryOrders.map((o) => o.id));
+      const candidateOrders = new Map<string, JobOrder>();
+      for (const o of readJsonFile<JobOrder[]>(ORDERS_FILE, [])) {
+        candidateOrders.set(o.id, o);
+      }
+      for (const d of await fsReadLegacyDocs('orders')) {
+        const norm = normalizeOrderDoc(d.id, d.data);
+        if (norm && !candidateOrders.has(norm.id)) {
+          candidateOrders.set(norm.id, norm);
+        }
+      }
+
+      for (const o of candidateOrders.values()) {
+        if (!primaryOrderIds.has(o.id) && /^[a-zA-Z0-9_-]{1,128}$/.test(o.id)) {
+          const guestOrder: JobOrder = { ...o, ownerId: 'guest' };
+          await fsCommitCreateOrder(guestOrder).catch(() => {});
+          if (o.status !== 'cusub') {
+            await fsCommitUpdateOrderStatus(o.id, o.status, idToken).catch(() => {});
           }
         }
       }
     } catch {
-      // Allow retry if offline during boot
-      migrationPromise = null;
+      primaryMigrationPromise = null;
     }
   })();
-  return migrationPromise;
+  return primaryMigrationPromise;
 }
 
 async function loadPersistentServices(): Promise<ServicePackage[]> {
-  await migrateLocalToFirestore();
   try {
     const docs = await fsListDocs('services');
     if (docs.length > 0) {
@@ -1002,26 +1257,46 @@ async function loadPersistentServices(): Promise<ServicePackage[]> {
       }
     }
   } catch {
-    // Fallback to local cache
+    // Fallback below if primary Firestore has not been seeded yet
   }
-  return readJsonFile<ServicePackage[]>(SERVICES_FILE, DEFAULT_SERVICES);
+
+  const localServices = readJsonFile<ServicePackage[]>(SERVICES_FILE, []);
+  if (localServices.length > 0) {
+    return localServices;
+  }
+
+  const legacyDocs = await fsReadLegacyDocs('services');
+  if (legacyDocs.length > 0) {
+    const list = legacyDocs
+      .map((d) => normalizeServiceDoc(d.id, d.data))
+      .filter((s): s is ServicePackage => s !== null);
+    if (list.length > 0) {
+      writeJsonAtomic(SERVICES_FILE, list);
+      return list;
+    }
+  }
+
+  return DEFAULT_SERVICES;
 }
 
-async function loadPersistentOrders(): Promise<JobOrder[]> {
-  await migrateLocalToFirestore();
-  try {
-    const docs = await fsListDocs('orders');
-    const list = docs
-      .map((d) => normalizeOrderDoc(d.id, d.data))
-      .filter((o): o is JobOrder => o !== null)
-      .sort((a, b) => b.createdAtMs - a.createdAtMs);
-    writeJsonAtomic(ORDERS_FILE, list);
-    return list;
-  } catch {
-  return readJsonFile<JobOrder[]>(ORDERS_FILE, []).sort(
-      (a, b) => b.createdAtMs - a.createdAtMs,
-    );
+async function loadPersistentOrders(idToken?: string): Promise<JobOrder[]> {
+  if (idToken) {
+    await syncToPrimaryFirestore(idToken);
+    try {
+      const docs = await fsListDocs('orders', idToken);
+      const list = docs
+        .map((d) => normalizeOrderDoc(d.id, d.data))
+        .filter((o): o is JobOrder => o !== null)
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      writeJsonAtomic(ORDERS_FILE, list);
+      return list;
+    } catch {
+      // Fall back to local cache
+    }
   }
+  return readJsonFile<JobOrder[]>(ORDERS_FILE, []).sort(
+    (a, b) => b.createdAtMs - a.createdAtMs,
+  );
 }
 
 const notifiedOrderIds = new Set<string>();
@@ -1112,7 +1387,6 @@ async function sendTelegramOrderAlert(order: JobOrder): Promise<void> {
 
 async function startServer(): Promise<void> {
   ensureStorageDirs();
-  void migrateLocalToFirestore();
 
   const app = express();
   app.use(express.json({ limit: '6mb' }));
@@ -1132,58 +1406,39 @@ async function startServer(): Promise<void> {
   // Server-side check avoids browser console 404 errors when Firestore DB is not provisioned yet
   app.get('/api/firebase-status', async (_req: Request, res: Response) => {
     if (cachedFirestoreAvailable && Date.now() - cachedFirestoreAvailable.checkedAt < 60_000) {
-      res.json({ firestoreAvailable: cachedFirestoreAvailable.available });
+      res.json({
+        firestoreAvailable: cachedFirestoreAvailable.available,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DATABASE_ID,
+      });
       return;
     }
     try {
-      let appletProjectId = 'strategic-calling-x6t0w';
-      let appletDbId = 'ai-studio-9dbb1ac4-14e5-40b3-8c03-a24dc30f5a39';
-      try {
-        const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-        if (fs.existsSync(cfgPath)) {
-          const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
-            projectId?: string;
-            firestoreDatabaseId?: string;
-          };
-          if (cfg.projectId) appletProjectId = cfg.projectId;
-          if (cfg.firestoreDatabaseId) appletDbId = cfg.firestoreDatabaseId;
-        }
-      } catch {
-        // Use defaults
-      }
-
-      const probeUrls = [
-        `https://firestore.googleapis.com/v1/projects/${appletProjectId}/databases/${encodeURIComponent(appletDbId)}/documents/test/connection`,
-        `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/test/connection`,
-      ];
-
-      let available = false;
-      for (const url of probeUrls) {
-        const probe = await fetch(url, {
-          method: 'GET',
-          signal: AbortSignal.timeout(3500),
-        });
-        if (probe.ok || probe.status === 403) {
-          available = true;
-          break;
-        }
-        if (probe.status === 404) {
-          const body = await probe.json().catch(() => null);
-          const msg = String(body?.error?.message ?? '');
-          if (!msg.includes('does not exist')) {
-            available = true;
-            break;
-          }
-        }
-      }
+      const probe = await fetch(FIRESTORE_QUERY_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: { from: [{ collectionId: 'services' }], limit: 1 },
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      const available = probe.ok || probe.status === 403;
       cachedFirestoreAvailable = { available, checkedAt: Date.now() };
-      res.json({ firestoreAvailable: available });
+      res.json({
+        firestoreAvailable: available,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DATABASE_ID,
+      });
     } catch {
-      res.json({ firestoreAvailable: false });
+      res.json({
+        firestoreAvailable: false,
+        projectId: FIREBASE_PROJECT_ID,
+        databaseId: FIRESTORE_DATABASE_ID,
+      });
     }
   });
 
-  // Single authorized Gmail login (verifies Firebase ID token server-side)
+  // Single authorized Gmail login (verifies Firebase ID token server-side & syncs primary DB)
   app.post('/api/admin/google-login', async (req: Request, res: Response) => {
     const idToken =
       typeof req.body?.idToken === 'string' ? req.body.idToken : '';
@@ -1201,7 +1456,8 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const token = createAdminSession(verified.email);
+      const token = createAdminSession(verified.email, idToken);
+      void syncToPrimaryFirestore(idToken);
       res.json({ token, authMethod: 'google' });
     } catch {
       res.status(401).json({ error: 'Xaqiijinta Google way fashilantay.' });
@@ -1254,7 +1510,7 @@ async function startServer(): Promise<void> {
     res.json({ services });
   });
 
-  // Admin: upload job photo (saved persistently to Firestore + cached locally)
+  // Admin: upload job photo (saved persistently to primary Firestore + cached locally)
   app.post('/api/services/upload-image', requireAdmin, async (req: Request, res: Response) => {
     const dataUrl =
       typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
@@ -1285,7 +1541,8 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const imageUrl = await savePersistentJobImage(buffer, ext);
+      const idToken = res.locals.firebaseIdToken as string | undefined;
+      const imageUrl = await savePersistentJobImage(buffer, ext, undefined, idToken);
       res.status(201).json({ imageUrl });
     } catch {
       res.status(500).json({ error: 'Sawirka lama kaydin karin.' });
@@ -1300,6 +1557,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const idToken = res.locals.firebaseIdToken as string | undefined;
+    if (idToken) {
+      await syncToPrimaryFirestore(idToken);
+    }
+
     const services = await loadPersistentServices();
     const created: ServicePackage = {
       id: sanitizeSlugId(validated.data.title),
@@ -1307,13 +1569,15 @@ async function startServer(): Promise<void> {
     };
 
     try {
-      await fsSetDoc(`services/${created.id}`, {
-        ...created,
-        sortOrder: -Date.now(),
-        updatedAtMs: Date.now(),
-      });
-    } catch {
-      // Local fallback below keeps request working if Firestore temporarily fails
+      await fsSetDoc(
+        `services/${created.id}`,
+        buildValidFirestoreServiceDoc(created, -Date.now()),
+        idToken,
+      );
+    } catch (err) {
+      console.error('Failed to save service to Firestore:', err);
+      res.status(502).json({ error: 'Shaqada lama kaydin karin Firebase Database.' });
+      return;
     }
 
     writeJsonAtomic(SERVICES_FILE, [created, ...services]);
@@ -1334,6 +1598,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const idToken = res.locals.firebaseIdToken as string | undefined;
+    if (idToken) {
+      await syncToPrimaryFirestore(idToken);
+    }
+
     const services = await loadPersistentServices();
     const idx = services.findIndex((s) => s.id === serviceId);
     if (idx === -1) {
@@ -1350,20 +1619,23 @@ async function startServer(): Promise<void> {
       imageAlt: validated.data.imageUrl ? validated.data.title : undefined,
     };
 
-    if (existing.imageUrl && existing.imageUrl !== updated.imageUrl) {
-      void deletePersistentJobImage(existing.imageUrl);
+    try {
+      const existingFs = await fsGetDoc(`services/${serviceId}`, idToken).catch(() => null);
+      const sortOrder =
+        typeof existingFs?.sortOrder === 'number' ? existingFs.sortOrder : idx;
+      await fsSetDoc(
+        `services/${serviceId}`,
+        buildValidFirestoreServiceDoc(updated, sortOrder),
+        idToken,
+      );
+    } catch (err) {
+      console.error('Failed to update service in Firestore:', err);
+      res.status(502).json({ error: 'Shaqada lama cusboonaysiin karin Firebase Database.' });
+      return;
     }
 
-    try {
-      const existingFs = await fsGetDoc(`services/${serviceId}`);
-      await fsSetDoc(`services/${serviceId}`, {
-        ...updated,
-        sortOrder:
-          typeof existingFs?.sortOrder === 'number' ? existingFs.sortOrder : idx,
-        updatedAtMs: Date.now(),
-      });
-    } catch {
-      // Local fallback below
+    if (existing.imageUrl && existing.imageUrl !== updated.imageUrl) {
+      void deletePersistentJobImage(existing.imageUrl, idToken);
     }
 
     services[idx] = updated;
@@ -1379,6 +1651,11 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const idToken = res.locals.firebaseIdToken as string | undefined;
+    if (idToken) {
+      await syncToPrimaryFirestore(idToken);
+    }
+
     const services = await loadPersistentServices();
     const target = services.find((s) => s.id === serviceId);
     if (!target) {
@@ -1386,8 +1663,14 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    await deletePersistentJobImage(target.imageUrl);
-    await fsDeleteDoc(`services/${serviceId}`);
+    try {
+      await fsDeleteDoc(`services/${serviceId}`, idToken);
+      await deletePersistentJobImage(target.imageUrl, idToken);
+    } catch (err) {
+      console.error('Failed to delete service from Firestore:', err);
+      res.status(502).json({ error: 'Shaqada lagama tirtiri karin Firebase Database.' });
+      return;
+    }
 
     const next = services.filter((s) => s.id !== serviceId);
     writeJsonAtomic(SERVICES_FILE, next);
@@ -1466,21 +1749,24 @@ async function startServer(): Promise<void> {
       updatedAtMs: now,
     };
 
+    let firestoreSaved = false;
     try {
-      await fsSetDoc(`orders/${order.id}`, { ...order });
-    } catch {
-      // Local fallback below
+      await fsCommitCreateOrder(order);
+      firestoreSaved = true;
+    } catch (err) {
+      console.error('Failed to commit guest order to Firestore:', err);
     }
 
     const existingOrders = readJsonFile<JobOrder[]>(ORDERS_FILE, []);
     writeJsonAtomic(ORDERS_FILE, [order, ...existingOrders]);
     void sendTelegramOrderAlert(order);
-    res.status(201).json({ order });
+    res.status(201).json({ order, firestoreSaved });
   });
 
   // Admin ONLY: read Diwaanka (all submitted orders)
   app.get('/api/orders', requireAdmin, async (_req: Request, res: Response) => {
-    const orders = await loadPersistentOrders();
+    const idToken = res.locals.firebaseIdToken as string | undefined;
+    const orders = await loadPersistentOrders(idToken);
     res.json({ orders });
   });
 
@@ -1497,20 +1783,23 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const orders = await loadPersistentOrders();
+    const idToken = res.locals.firebaseIdToken as string | undefined;
+    const orders = await loadPersistentOrders(idToken);
     const idx = orders.findIndex((o) => o.id === orderId);
     if (idx === -1) {
       res.status(404).json({ error: 'Dalabka lama helin.' });
       return;
     }
 
-    const updatedOrder = { ...orders[idx], status, updatedAtMs: Date.now() };
     try {
-      await fsSetDoc(`orders/${orderId}`, { ...updatedOrder });
-    } catch {
-      // Local fallback below
+      await fsCommitUpdateOrderStatus(orderId, status, idToken);
+    } catch (err) {
+      console.error('Failed to update order status in Firestore:', err);
+      res.status(502).json({ error: 'Xaaladda dalabka laguma cusboonaysiin karin Firebase Database.' });
+      return;
     }
 
+    const updatedOrder = { ...orders[idx], status, updatedAtMs: Date.now() };
     orders[idx] = updatedOrder;
     writeJsonAtomic(ORDERS_FILE, orders);
     res.json({ order: updatedOrder });
@@ -1523,13 +1812,22 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Aqoonsiga dalabka ma saxna.' });
       return;
     }
-    const orders = await loadPersistentOrders();
+    const idToken = res.locals.firebaseIdToken as string | undefined;
+    const orders = await loadPersistentOrders(idToken);
     const next = orders.filter((o) => o.id !== orderId);
     if (next.length === orders.length) {
       res.status(404).json({ error: 'Dalabka lama helin.' });
       return;
     }
-    await fsDeleteDoc(`orders/${orderId}`);
+
+    try {
+      await fsDeleteDoc(`orders/${orderId}`, idToken);
+    } catch (err) {
+      console.error('Failed to delete order from Firestore:', err);
+      res.status(502).json({ error: 'Dalabka lagama tirtiri karin Firebase Database.' });
+      return;
+    }
+
     writeJsonAtomic(ORDERS_FILE, next);
     res.json({ ok: true });
   });

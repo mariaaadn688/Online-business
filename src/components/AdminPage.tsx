@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { buildAdminHeaders } from '../lib/firebase';
 import { readJsonSafe } from '../lib/http';
 import {
   createServiceItem,
@@ -325,7 +326,7 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     if (!adminToken) return;
     try {
       const res = await fetch('/api/telegram/status', {
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: await buildAdminHeaders(adminToken),
       });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
@@ -355,7 +356,7 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     try {
       const res = await fetch('/api/telegram/test', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: await buildAdminHeaders(adminToken),
       });
       const data = await readJsonSafe<{ botUsername?: string; error?: string }>(
         res,
@@ -385,7 +386,7 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     try {
       const res = await fetch('/api/telegram/sync-webhook', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
+        headers: await buildAdminHeaders(adminToken),
       });
       const data = await readJsonSafe<{ ok?: boolean; error?: string }>(
         res,

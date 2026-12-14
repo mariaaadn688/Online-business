@@ -1,3 +1,19 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+} from 'firebase/firestore';
+import {
+  buildAdminHeaders,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import { readJsonSafe } from '../lib/http';
 import { ServiceCategory, ServicePackage } from '../types/order';
 
@@ -146,65 +162,148 @@ export interface ServiceMutationPayload {
   deliverables: string[];
 }
 
-const FIRESTORE_REST_BASE =
+const LEGACY_READONLY_REST_BASE =
   'https://firestore.googleapis.com/v1/projects/online-business-ec249/databases/(default)/documents';
+
+const CATEGORY_LABELS: Record<ServiceCategory, string> = {
+  maamul: 'Maamulka kooxda',
+  ganacsi: 'Ganacsiga',
+  suuqgeyn: 'Suuqgeynta',
+};
 
 type FsVal =
   | { stringValue: string }
   | { integerValue: string }
-  | { doubleValue: number }
-  | { booleanValue: boolean }
-  | { arrayValue: { values?: FsVal[] } };
+  | { doubleValue: number };
 
-function readFsValue(val: FsVal | undefined): unknown {
-  if (!val) return undefined;
-  if ('stringValue' in val) return val.stringValue;
-  if ('integerValue' in val) return Number(val.integerValue);
-  if ('doubleValue' in val) return Number(val.doubleValue);
-  if ('booleanValue' in val) return val.booleanValue;
-  if ('arrayValue' in val) {
-    return (val.arrayValue.values || []).map((v) => readFsValue(v));
-  }
-  return undefined;
+function readLegacyFsString(val: FsVal | undefined): string {
+  return val && 'stringValue' in val ? val.stringValue : '';
 }
 
-function readFsFields(fields: Record<string, FsVal> | undefined): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (!fields) return out;
-  for (const [k, v] of Object.entries(fields)) {
-    out[k] = readFsValue(v);
-  }
-  return out;
+function readLegacyFsNum(val: FsVal | undefined): number {
+  if (!val) return 0;
+  if ('integerValue' in val) return Number(val.integerValue) || 0;
+  if ('doubleValue' in val) return Number(val.doubleValue) || 0;
+  return 0;
 }
 
-async function fetchServicesFromFirestoreRest(): Promise<ServicePackage[] | null> {
+const jobImageFallbackCache = new Map<string, Promise<string | null>>();
+
+export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | null> {
+  if (!imageUrl.startsWith('/api/job-images/')) {
+    return Promise.resolve(null);
+  }
+  const imageId = imageUrl.slice('/api/job-images/'.length).trim();
+  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(imageId)) {
+    return Promise.resolve(null);
+  }
+
+  const existing = jobImageFallbackCache.get(imageId);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      // 1) Read from primary Firebase db first
+      const metaSnap = await getDoc(doc(db, 'job_images', imageId));
+      if (metaSnap.exists()) {
+        const meta = metaSnap.data() as Record<string, unknown>;
+        const mimeType = typeof meta.mimeType === 'string' ? meta.mimeType : '';
+        if (['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+          const totalChunks = Number(meta.totalChunks) || 1;
+          let base64 = '';
+          if (totalChunks === 1 && typeof meta.data === 'string') {
+            base64 = meta.data;
+          } else if (totalChunks > 1 && totalChunks <= 20) {
+            const chunkSnaps = await Promise.all(
+              Array.from({ length: totalChunks }, (_, i) =>
+                getDoc(doc(db, 'job_images', `${imageId}_c${i}`)),
+              ),
+            );
+            for (const c of chunkSnaps) {
+              const chunkData = c.exists() ? c.data()?.data : undefined;
+              if (typeof chunkData !== 'string') {
+                base64 = '';
+                break;
+              }
+              base64 += chunkData;
+            }
+          }
+          if (base64 && /^[A-Za-z0-9+/=]+$/.test(base64)) {
+            return `data:${mimeType};base64,${base64}`;
+          }
+        }
+      }
+
+      // 2) Read-only fallback for unmigrated images on static hosts
+      const metaRes = await fetch(`${LEGACY_READONLY_REST_BASE}/job_images/${imageId}`);
+      if (!metaRes.ok) return null;
+      const metaDoc = (await metaRes.json()) as { fields?: Record<string, FsVal> };
+      const fields = metaDoc.fields || {};
+      const mimeType = readLegacyFsString(fields.mimeType);
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        return null;
+      }
+
+      const totalChunks = readLegacyFsNum(fields.totalChunks) || 1;
+      let base64 = '';
+      if (totalChunks === 1) {
+        base64 = readLegacyFsString(fields.data);
+      } else if (totalChunks > 1 && totalChunks <= 20) {
+        const chunkDocs = await Promise.all(
+          Array.from({ length: totalChunks }, (_, i) =>
+            fetch(`${LEGACY_READONLY_REST_BASE}/job_images/${imageId}_c${i}`)
+              .then((r) => (r.ok ? (r.json() as Promise<{ fields?: Record<string, FsVal> }>) : null))
+              .catch(() => null),
+          ),
+        );
+        for (const chunkDoc of chunkDocs) {
+          const chunkData = chunkDoc?.fields ? readLegacyFsString(chunkDoc.fields.data) : '';
+          if (!chunkData) return null;
+          base64 += chunkData;
+        }
+      } else {
+        return null;
+      }
+
+      if (!/^[A-Za-z0-9+/=]+$/.test(base64)) {
+        return null;
+      }
+      return `data:${mimeType};base64,${base64}`;
+    } catch {
+      return null;
+    }
+  })();
+
+  const guardedTask = task.then((result) => {
+    if (!result) {
+      jobImageFallbackCache.delete(imageId);
+    }
+    return result;
+  });
+
+  jobImageFallbackCache.set(imageId, guardedTask);
+  return guardedTask;
+}
+
+async function fetchServicesFromPrimaryFirestore(): Promise<ServicePackage[] | null> {
   try {
-    const res = await fetch(`${FIRESTORE_REST_BASE}/services?pageSize=100`);
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      documents?: Array<{ name: string; fields?: Record<string, FsVal> }>;
-    };
-    const docs = (json.documents || []).map((doc) => ({
-      id: doc.name.split('/').pop() || '',
-      data: readFsFields(doc.fields),
-    }));
-    if (docs.length === 0) return null;
+    const snap = await getDocs(query(collection(db, 'services'), limit(100)));
+    if (snap.empty) return null;
 
-    docs.sort((a, b) => {
+    const rawDocs = snap.docs.map((d) => ({
+      id: d.id,
+      data: d.data() as Record<string, unknown>,
+    }));
+
+    rawDocs.sort((a, b) => {
       const sa = typeof a.data.sortOrder === 'number' ? a.data.sortOrder : 9999;
       const sb = typeof b.data.sortOrder === 'number' ? b.data.sortOrder : 9999;
       if (sa !== sb) return sa - sb;
       return (Number(b.data.updatedAtMs) || 0) - (Number(a.data.updatedAtMs) || 0);
     });
 
-    const categoryLabels: Record<ServiceCategory, string> = {
-      maamul: 'Maamulka kooxda',
-      ganacsi: 'Ganacsiga',
-      suuqgeyn: 'Suuqgeynta',
-    };
-
     const parsed: ServicePackage[] = [];
-    for (const d of docs) {
+    for (const d of rawDocs) {
       const title = typeof d.data.title === 'string' ? d.data.title : '';
       if (!d.id || !title) continue;
       const category = (
@@ -221,7 +320,7 @@ async function fetchServicesFromFirestoreRest(): Promise<ServicePackage[] | null
         categoryLabel:
           typeof d.data.categoryLabel === 'string'
             ? d.data.categoryLabel
-            : categoryLabels[category],
+            : CATEGORY_LABELS[category],
         price: Number(d.data.price) || 0,
         durationDays:
           typeof d.data.durationDays === 'string' ? d.data.durationDays : '3 maalmood',
@@ -259,73 +358,6 @@ async function fetchServicesFromFirestoreRest(): Promise<ServicePackage[] | null
   }
 }
 
-const jobImageFallbackCache = new Map<string, Promise<string | null>>();
-
-export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | null> {
-  if (!imageUrl.startsWith('/api/job-images/')) {
-    return Promise.resolve(null);
-  }
-  const imageId = imageUrl.slice('/api/job-images/'.length).trim();
-  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(imageId)) {
-    return Promise.resolve(null);
-  }
-
-  const existing = jobImageFallbackCache.get(imageId);
-  if (existing) return existing;
-
-  const task = (async (): Promise<string | null> => {
-    try {
-      const metaRes = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}`);
-      if (!metaRes.ok) return null;
-      const metaDoc = (await metaRes.json()) as { fields?: Record<string, FsVal> };
-      const meta = readFsFields(metaDoc.fields);
-      const mimeType = typeof meta.mimeType === 'string' ? meta.mimeType : '';
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
-        return null;
-      }
-
-      const totalChunks = Number(meta.totalChunks) || 1;
-      let base64 = '';
-      if (totalChunks === 1 && typeof meta.data === 'string') {
-        base64 = meta.data;
-      } else if (totalChunks > 1 && totalChunks <= 20) {
-        const chunkPromises = Array.from({ length: totalChunks }, (_, i) =>
-          fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}_c${i}`)
-            .then((r) => (r.ok ? (r.json() as Promise<{ fields?: Record<string, FsVal> }>) : null))
-            .catch(() => null),
-        );
-        const chunkDocs = await Promise.all(chunkPromises);
-        for (const chunkDoc of chunkDocs) {
-          const chunkData = chunkDoc ? readFsFields(chunkDoc.fields).data : undefined;
-          if (typeof chunkData !== 'string') return null;
-          base64 += chunkData;
-        }
-      } else {
-        return null;
-      }
-
-      if (!/^[A-Za-z0-9+/=]+$/.test(base64)) {
-        jobImageFallbackCache.delete(imageId);
-        return null;
-      }
-      return `data:${mimeType};base64,${base64}`;
-    } catch {
-      jobImageFallbackCache.delete(imageId);
-      return null;
-    }
-  })();
-
-  const guardedTask = task.then((result) => {
-    if (!result) {
-      jobImageFallbackCache.delete(imageId);
-    }
-    return result;
-  });
-
-  jobImageFallbackCache.set(imageId, guardedTask);
-  return guardedTask;
-}
-
 export async function fetchServices(): Promise<ServicePackage[]> {
   try {
     const res = await fetch('/api/services');
@@ -337,18 +369,12 @@ export async function fetchServices(): Promise<ServicePackage[]> {
       }
     }
   } catch {
-    // Fall through to direct Firestore REST read (static hosts like Netlify)
+    // Fall through to primary Firestore SDK read (static hosts like Netlify)
   }
 
-  const fsServices = await fetchServicesFromFirestoreRest();
+  const fsServices = await fetchServicesFromPrimaryFirestore();
   return fsServices ?? SERVICE_PACKAGES;
 }
-
-const CATEGORY_LABELS: Record<ServiceCategory, string> = {
-  maamul: 'Maamulka kooxda',
-  ganacsi: 'Ganacsiga',
-  suuqgeyn: 'Suuqgeynta',
-};
 
 function sanitizeSlugId(title: string): string {
   const base = title
@@ -360,38 +386,34 @@ function sanitizeSlugId(title: string): string {
   return `${base || 'shaqo'}-${rand}`;
 }
 
-function buildFsServiceFields(
+function buildServiceDocPayload(
   svc: ServicePackage,
   sortOrder: number,
-): Record<string, FsVal> {
+): Record<string, unknown> {
   const deliverables =
     svc.deliverables.length > 0
-      ? svc.deliverables
+      ? svc.deliverables.slice(0, 10)
       : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'];
-  const fields: Record<string, FsVal> = {
-    id: { stringValue: svc.id },
-    title: { stringValue: svc.title },
-    subtitle: { stringValue: svc.subtitle },
-    description: { stringValue: svc.description },
-    category: { stringValue: svc.category },
-    categoryLabel: { stringValue: svc.categoryLabel },
-    price: { integerValue: String(Math.round(svc.price)) },
-    durationDays: { stringValue: svc.durationDays },
-    expertName: { stringValue: svc.expertName },
-    expertRating: { stringValue: svc.expertRating || '5.0/5' },
-    deliverables: {
-      arrayValue: {
-        values: deliverables.map((item) => ({ stringValue: item })),
-      },
-    },
-    sortOrder: { integerValue: String(Math.round(sortOrder)) },
-    updatedAtMs: { integerValue: String(Date.now()) },
+  const docObj: Record<string, unknown> = {
+    id: svc.id,
+    title: svc.title.slice(0, 120),
+    subtitle: svc.subtitle.slice(0, 140),
+    description: svc.description.slice(0, 1000),
+    category: svc.category,
+    categoryLabel: svc.categoryLabel,
+    price: Math.max(1, Math.min(50000, Math.round(svc.price))),
+    durationDays: svc.durationDays.slice(0, 32),
+    expertName: svc.expertName.slice(0, 80),
+    expertRating: (svc.expertRating || '5.0/5').slice(0, 16),
+    deliverables,
+    sortOrder,
+    updatedAtMs: Date.now(),
   };
   if (svc.imageUrl) {
-    fields.imageUrl = { stringValue: svc.imageUrl };
-    fields.imageAlt = { stringValue: svc.imageAlt || svc.title };
+    docObj.imageUrl = svc.imageUrl.slice(0, 500);
+    docObj.imageAlt = (svc.imageAlt || svc.title).slice(0, 200);
   }
-  return fields;
+  return docObj;
 }
 
 export async function uploadJobImage(
@@ -401,10 +423,9 @@ export async function uploadJobImage(
   try {
     const res = await fetch('/api/services/upload-image', {
       method: 'POST',
-      headers: {
+      headers: await buildAdminHeaders(adminToken, {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
+      }),
       body: JSON.stringify({ dataUrl }),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -424,7 +445,7 @@ export async function uploadJobImage(
     }
   }
 
-  // Static-host fallback: save directly to Firestore job_images
+  // Static-host fallback: save directly to primary Firestore job_images via SDK
   const match = dataUrl.match(
     /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/,
   );
@@ -442,48 +463,31 @@ export async function uploadJobImage(
   const CHUNK_SIZE = 600_000;
   const now = Date.now();
 
-  if (base64.length <= CHUNK_SIZE) {
-    const r = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          mimeType: { stringValue: mimeType },
-          ext: { stringValue: ext },
-          totalChunks: { integerValue: '1' },
-          data: { stringValue: base64 },
-          updatedAtMs: { integerValue: String(now) },
-        },
-      }),
-    });
-    if (!r.ok) throw new Error('Sawirka lama kaydin karin.');
-  } else {
-    const totalChunks = Math.ceil(base64.length / CHUNK_SIZE);
-    for (let i = 0; i < totalChunks; i++) {
-      const cr = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}_c${i}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fields: {
-            data: { stringValue: base64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) },
-          },
-        }),
+  try {
+    if (base64.length <= CHUNK_SIZE) {
+      await setDoc(doc(db, 'job_images', imageId), {
+        mimeType,
+        ext,
+        totalChunks: 1,
+        data: base64,
+        updatedAtMs: now,
       });
-      if (!cr.ok) throw new Error('Sawirka lama kaydin karin.');
+    } else {
+      const totalChunks = Math.ceil(base64.length / CHUNK_SIZE);
+      for (let i = 0; i < totalChunks; i++) {
+        await setDoc(doc(db, 'job_images', `${imageId}_c${i}`), {
+          data: base64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+        });
+      }
+      await setDoc(doc(db, 'job_images', imageId), {
+        mimeType,
+        ext,
+        totalChunks,
+        updatedAtMs: now,
+      });
     }
-    const mr = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          mimeType: { stringValue: mimeType },
-          ext: { stringValue: ext },
-          totalChunks: { integerValue: String(totalChunks) },
-          updatedAtMs: { integerValue: String(now) },
-        },
-      }),
-    });
-    if (!mr.ok) throw new Error('Sawirka lama kaydin karin.');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `job_images/${imageId}`);
   }
 
   return `/api/job-images/${imageId}`;
@@ -496,10 +500,9 @@ export async function createServiceItem(
   try {
     const res = await fetch('/api/services', {
       method: 'POST',
-      headers: {
+      headers: await buildAdminHeaders(adminToken, {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
+      }),
       body: JSON.stringify(payload),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -537,12 +540,14 @@ export async function createServiceItem(
         : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'],
   };
 
-  const fsRes = await fetch(`${FIRESTORE_REST_BASE}/services/${encodeURIComponent(created.id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: buildFsServiceFields(created, -Date.now()) }),
-  });
-  if (!fsRes.ok) throw new Error('Shaqada lama kaydin karin.');
+  try {
+    await setDoc(
+      doc(db, 'services', created.id),
+      buildServiceDocPayload(created, -Date.now()),
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `services/${created.id}`);
+  }
   return created;
 }
 
@@ -554,10 +559,9 @@ export async function updateServiceItem(
   try {
     const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: {
+      headers: await buildAdminHeaders(adminToken, {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
+      }),
       body: JSON.stringify(payload),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -595,12 +599,11 @@ export async function updateServiceItem(
         : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'],
   };
 
-  const fsRes = await fetch(`${FIRESTORE_REST_BASE}/services/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: buildFsServiceFields(updated, 0) }),
-  });
-  if (!fsRes.ok) throw new Error('Shaqada lama cusboonaysiin karin.');
+  try {
+    await setDoc(doc(db, 'services', id), buildServiceDocPayload(updated, 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `services/${id}`);
+  }
   return updated;
 }
 
@@ -611,9 +614,7 @@ export async function deleteServiceItem(
   try {
     const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${adminToken}`,
-      },
+      headers: await buildAdminHeaders(adminToken),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
@@ -632,8 +633,9 @@ export async function deleteServiceItem(
     }
   }
 
-  const fsRes = await fetch(`${FIRESTORE_REST_BASE}/services/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
-  if (!fsRes.ok) throw new Error('Shaqada lama tirtiri karin.');
+  try {
+    await deleteDoc(doc(db, 'services', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `services/${id}`);
+  }
 }

@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
@@ -10,7 +11,12 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  buildAdminHeaders,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import { readJsonSafe } from '../lib/http';
 import {
   JobOrder,
@@ -21,76 +27,44 @@ import {
   ServicePackage,
 } from '../types/order';
 
-const EC249_FIRESTORE_BASE =
-  'https://firestore.googleapis.com/v1/projects/online-business-ec249/databases/(default)/documents';
+function docToJobOrder(id: string, raw: Record<string, unknown>): JobOrder {
+  const createdAtRaw = raw.createdAt as { toMillis?: () => number } | number | undefined;
+  const updatedAtRaw = raw.updatedAt as { toMillis?: () => number } | number | undefined;
+  const createdAtMs =
+    createdAtRaw && typeof createdAtRaw === 'object' && typeof createdAtRaw.toMillis === 'function'
+      ? createdAtRaw.toMillis()
+      : typeof createdAtRaw === 'number'
+        ? createdAtRaw
+        : Date.now();
+  const updatedAtMs =
+    updatedAtRaw && typeof updatedAtRaw === 'object' && typeof updatedAtRaw.toMillis === 'function'
+      ? updatedAtRaw.toMillis()
+      : typeof updatedAtRaw === 'number'
+        ? updatedAtRaw
+        : createdAtMs;
 
-type FsVal =
-  | { stringValue: string }
-  | { integerValue: string }
-  | { doubleValue: number }
-  | { booleanValue: boolean }
-  | { timestampValue: string };
-
-function readFsNum(v: FsVal | undefined, fallback = 0): number {
-  if (!v) return fallback;
-  if ('integerValue' in v) return Number(v.integerValue) || fallback;
-  if ('doubleValue' in v) return Number(v.doubleValue) || fallback;
-  if ('timestampValue' in v) return Date.parse(v.timestampValue) || fallback;
-  return fallback;
-}
-
-function readFsStr(v: FsVal | undefined, fallback = ''): string {
-  if (!v) return fallback;
-  if ('stringValue' in v) return v.stringValue;
-  return fallback;
-}
-
-function toFsNum(value: number) {
-  return Number.isInteger(value)
-    ? { integerValue: String(value) }
-    : { doubleValue: value };
-}
-
-function normalizeRestOrder(
-  id: string,
-  fields: Record<string, FsVal> | undefined,
-): JobOrder | null {
-  if (!fields) return null;
-  const customerName = readFsStr(fields.customerName);
-  if (!customerName) return null;
-  const statusRaw = readFsStr(fields.status, 'cusub');
-  const status = (
-    ['cusub', 'socda', 'dib_u_eegis', 'dhammaaday'].includes(statusRaw)
-      ? statusRaw
-      : 'cusub'
-  ) as OrderStatus;
-  const catRaw = readFsStr(fields.serviceCategory, 'maamul');
-  const serviceCategory = (
-    ['maamul', 'ganacsi', 'suuqgeyn'].includes(catRaw) ? catRaw : 'maamul'
-  ) as ServiceCategory;
-  const createdAtMs = readFsNum(fields.createdAtMs, Date.now());
   return {
     id,
-    orderCode: readFsStr(fields.orderCode, 'OB-000'),
-    serviceId: readFsStr(fields.serviceId),
-    serviceName: readFsStr(fields.serviceName),
-    serviceCategory,
-    basePrice: readFsNum(fields.basePrice),
-    speedTier: readFsStr(fields.speedTier) === 'degdeg' ? 'degdeg' : 'caadi',
-    speedFee: readFsNum(fields.speedFee),
-    totalPrice: readFsNum(fields.totalPrice),
-    estimatedDays: readFsStr(fields.estimatedDays, '3 maalmood'),
-    customerName,
-    location: readFsStr(fields.location),
-    phone: readFsStr(fields.phone),
-    whatsapp: readFsStr(fields.whatsapp),
-    companyName: readFsStr(fields.companyName),
-    brief: readFsStr(fields.brief),
-    status,
-    assignedExpert: readFsStr(fields.assignedExpert),
-    ownerId: readFsStr(fields.ownerId, 'guest'),
+    orderCode: String(raw.orderCode || 'OB-000'),
+    serviceId: String(raw.serviceId || ''),
+    serviceName: String(raw.serviceName || ''),
+    serviceCategory: (raw.serviceCategory || 'maamul') as ServiceCategory,
+    basePrice: Number(raw.basePrice) || 0,
+    speedTier: raw.speedTier === 'degdeg' ? 'degdeg' : 'caadi',
+    speedFee: Number(raw.speedFee) || 0,
+    totalPrice: Number(raw.totalPrice) || 0,
+    estimatedDays: String(raw.estimatedDays || '3 maalmood'),
+    customerName: String(raw.customerName || ''),
+    location: String(raw.location || ''),
+    phone: String(raw.phone || ''),
+    whatsapp: String(raw.whatsapp || ''),
+    companyName: String(raw.companyName || ''),
+    brief: String(raw.brief || ''),
+    status: (raw.status || 'cusub') as OrderStatus,
+    assignedExpert: String(raw.assignedExpert || ''),
+    ownerId: String(raw.ownerId || 'guest'),
     createdAtMs,
-    updatedAtMs: readFsNum(fields.updatedAtMs, createdAtMs),
+    updatedAtMs,
   };
 }
 
@@ -139,6 +113,7 @@ export async function createJobOrder(
 ): Promise<JobOrder> {
   let order: JobOrder | null = null;
   let apiReachable = false;
+  let savedByServer = false;
 
   try {
     const res = await fetch('/api/orders', {
@@ -149,16 +124,25 @@ export async function createJobOrder(
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       apiReachable = true;
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{
+        order?: JobOrder;
+        firestoreSaved?: boolean;
+        error?: string;
+      }>(res, 'Dalabka lama diri karin xilligan.');
+      if (!res.ok || !data.order) {
         throw new Error(data.error || 'Dalabka lama diri karin xilligan.');
       }
-      order = data.order as JobOrder;
+      order = data.order;
+      savedByServer = Boolean(data.firestoreSaved);
     }
   } catch (err) {
     if (apiReachable) {
       throw err;
     }
+  }
+
+  if (order && savedByServer) {
+    return order;
   }
 
   const ownerId = user && user.emailVerified ? user.uid : 'guest';
@@ -197,44 +181,9 @@ export async function createJobOrder(
       createdAtMs: now,
       updatedAtMs: now,
     };
-
-    const fsOrderRes = await fetch(
-      `${EC249_FIRESTORE_BASE}/orders/${encodeURIComponent(order.id)}`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fields: {
-            id: { stringValue: order.id },
-            orderCode: { stringValue: order.orderCode },
-            serviceId: { stringValue: order.serviceId },
-            serviceName: { stringValue: order.serviceName },
-            serviceCategory: { stringValue: order.serviceCategory },
-            basePrice: toFsNum(order.basePrice),
-            speedTier: { stringValue: order.speedTier },
-            speedFee: toFsNum(order.speedFee),
-            totalPrice: toFsNum(order.totalPrice),
-            estimatedDays: { stringValue: order.estimatedDays },
-            customerName: { stringValue: order.customerName },
-            location: { stringValue: order.location },
-            phone: { stringValue: order.phone },
-            whatsapp: { stringValue: order.whatsapp },
-            companyName: { stringValue: order.companyName },
-            brief: { stringValue: order.brief },
-            status: { stringValue: order.status },
-            assignedExpert: { stringValue: order.assignedExpert },
-            ownerId: { stringValue: order.ownerId },
-            createdAtMs: toFsNum(order.createdAtMs),
-            updatedAtMs: toFsNum(order.updatedAtMs),
-          },
-        }),
-      },
-    );
-    if (!fsOrderRes.ok) {
-      throw new Error('Dalabka lama diri karin xilligan.');
-    }
   }
 
+  // Persist directly to primary Firebase Firestore (e.g., static host or server retry)
   try {
     await setDoc(doc(db, 'orders', order.id), {
       orderCode: order.orderCode,
@@ -254,15 +203,13 @@ export async function createJobOrder(
       brief: order.brief,
       status: 'cusub',
       assignedExpert: order.assignedExpert,
-      ownerId,
+      ownerId: apiReachable ? 'guest' : ownerId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    try {
+    if (!apiReachable) {
       handleFirestoreError(err, OperationType.CREATE, `orders/${order.id}`);
-    } catch {
-      // Primary persistence already succeeded; keep customer order flow intact
     }
   }
 
@@ -272,7 +219,7 @@ export async function createJobOrder(
 export async function fetchDiwaankaOrders(adminToken: string): Promise<JobOrder[]> {
   try {
     const res = await fetch('/api/orders', {
-      headers: { Authorization: `Bearer ${adminToken}` },
+      headers: await buildAdminHeaders(adminToken),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
@@ -291,66 +238,15 @@ export async function fetchDiwaankaOrders(adminToken: string): Promise<JobOrder[
     }
   }
 
-  // Static-host fallback: read orders from Firestore
-  const merged = new Map<string, JobOrder>();
-  try {
-    const res = await fetch(`${EC249_FIRESTORE_BASE}/orders?pageSize=100`);
-    if (res.ok) {
-      const json = (await res.json()) as {
-        documents?: Array<{ name: string; fields?: Record<string, FsVal> }>;
-      };
-      for (const d of json.documents || []) {
-        const id = d.name.split('/').pop() || '';
-        const norm = normalizeRestOrder(id, d.fields);
-        if (norm) merged.set(norm.id, norm);
-      }
-    }
-  } catch {
-    // Ignore secondary read error
-  }
-
+  // Static-host fallback: read orders from primary Firestore SDK
   try {
     const snap = await getDocs(query(collection(db, 'orders'), limit(100)));
-    for (const d of snap.docs) {
-      if (merged.has(d.id)) continue;
-      const raw = d.data();
-      const createdAtMs =
-        typeof raw.createdAt?.toMillis === 'function'
-          ? raw.createdAt.toMillis()
-          : Date.now();
-      const updatedAtMs =
-        typeof raw.updatedAt?.toMillis === 'function'
-          ? raw.updatedAt.toMillis()
-          : createdAtMs;
-      merged.set(d.id, {
-        id: d.id,
-        orderCode: String(raw.orderCode || 'OB-000'),
-        serviceId: String(raw.serviceId || ''),
-        serviceName: String(raw.serviceName || ''),
-        serviceCategory: (raw.serviceCategory || 'maamul') as ServiceCategory,
-        basePrice: Number(raw.basePrice) || 0,
-        speedTier: raw.speedTier === 'degdeg' ? 'degdeg' : 'caadi',
-        speedFee: Number(raw.speedFee) || 0,
-        totalPrice: Number(raw.totalPrice) || 0,
-        estimatedDays: String(raw.estimatedDays || '3 maalmood'),
-        customerName: String(raw.customerName || ''),
-        location: String(raw.location || ''),
-        phone: String(raw.phone || ''),
-        whatsapp: String(raw.whatsapp || ''),
-        companyName: String(raw.companyName || ''),
-        brief: String(raw.brief || ''),
-        status: (raw.status || 'cusub') as OrderStatus,
-        assignedExpert: String(raw.assignedExpert || ''),
-        ownerId: String(raw.ownerId || 'guest'),
-        createdAtMs,
-        updatedAtMs,
-      });
-    }
-  } catch {
-    // Keep any orders already fetched from REST
+    return snap.docs
+      .map((d) => docToJobOrder(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'orders');
   }
-
-  return Array.from(merged.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
 }
 
 export async function updateDiwaankaOrderStatus(
@@ -361,10 +257,9 @@ export async function updateDiwaankaOrderStatus(
   try {
     const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
       method: 'PATCH',
-      headers: {
+      headers: await buildAdminHeaders(adminToken, {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
+      }),
       body: JSON.stringify({ status }),
     });
     const contentType = res.headers.get('content-type') || '';
@@ -384,43 +279,21 @@ export async function updateDiwaankaOrderStatus(
     }
   }
 
-  const now = Date.now();
-  const patchRes = await fetch(
-    `${EC249_FIRESTORE_BASE}/orders/${encodeURIComponent(orderId)}?updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAtMs`,
-    {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fields: {
-          status: { stringValue: status },
-          updatedAtMs: toFsNum(now),
-        },
-      }),
-    },
-  );
-
+  // Static-host fallback: update primary Firestore SDK
+  const orderRef = doc(db, 'orders', orderId);
   try {
-    await updateDoc(doc(db, 'orders', orderId), {
+    await updateDoc(orderRef, {
       status,
       updatedAt: serverTimestamp(),
     });
-  } catch {
-    // Primary REST update checked below
+    const snap = await getDoc(orderRef);
+    if (!snap.exists()) {
+      throw new Error('Dalabka lama helin.');
+    }
+    return docToJobOrder(snap.id, snap.data() as Record<string, unknown>);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
   }
-
-  if (!patchRes.ok) {
-    throw new Error('Xaaladda lama cusboonaysiin karin.');
-  }
-
-  const docJson = (await patchRes.json()) as {
-    name: string;
-    fields?: Record<string, FsVal>;
-  };
-  const normalized = normalizeRestOrder(orderId, docJson.fields);
-  if (!normalized) {
-    throw new Error('Xaaladda lama cusboonaysiin karin.');
-  }
-  return normalized;
 }
 
 export async function deleteDiwaankaOrder(
@@ -430,9 +303,7 @@ export async function deleteDiwaankaOrder(
   try {
     const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
       method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${adminToken}`,
-      },
+      headers: await buildAdminHeaders(adminToken),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
@@ -451,16 +322,9 @@ export async function deleteDiwaankaOrder(
     }
   }
 
-  const delRes = await fetch(
-    `${EC249_FIRESTORE_BASE}/orders/${encodeURIComponent(orderId)}`,
-    { method: 'DELETE' },
-  );
   try {
     await deleteDoc(doc(db, 'orders', orderId));
-  } catch {
-    // Primary REST delete checked below
-  }
-  if (!delRes.ok) {
-    throw new Error('Dalabka lama tirtiri karin.');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `orders/${orderId}`);
   }
 }

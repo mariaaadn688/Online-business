@@ -35,6 +35,61 @@ service cloud.firestore {
       );
     }
 
+    function isValidServiceFields(data) {
+      return data.keys().hasAll([
+        'id', 'title', 'subtitle', 'description', 'category',
+        'categoryLabel', 'price', 'durationDays', 'expertName',
+        'expertRating', 'deliverables', 'sortOrder', 'updatedAtMs'
+      ]) && data.keys().hasOnly([
+        'id', 'title', 'subtitle', 'description', 'category',
+        'categoryLabel', 'price', 'durationDays', 'expertName',
+        'expertRating', 'imageUrl', 'imageAlt', 'deliverables',
+        'sortOrder', 'updatedAtMs'
+      ]);
+    }
+
+    function isValidServiceData(data) {
+      return isValidServiceFields(data)
+        && data.id is string && data.id.size() >= 2 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 120
+        && data.subtitle is string && data.subtitle.size() >= 2 && data.subtitle.size() <= 140
+        && data.description is string && data.description.size() >= 5 && data.description.size() <= 1000
+        && data.category in ['maamul', 'ganacsi', 'suuqgeyn']
+        && data.categoryLabel is string && data.categoryLabel.size() >= 2 && data.categoryLabel.size() <= 60
+        && (data.price is int || data.price is float) && data.price >= 1 && data.price <= 50000
+        && data.durationDays is string && data.durationDays.size() >= 2 && data.durationDays.size() <= 32
+        && data.expertName is string && data.expertName.size() >= 2 && data.expertName.size() <= 80
+        && data.expertRating is string && data.expertRating.size() >= 2 && data.expertRating.size() <= 16
+        && data.deliverables is list && data.deliverables.size() <= 10
+        && (data.deliverables.size() == 0 || data.deliverables[0] is string)
+        && (data.sortOrder is int || data.sortOrder is float)
+        && (data.updatedAtMs is int || data.updatedAtMs is float) && data.updatedAtMs > 0
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+        && (!('imageAlt' in data) || (data.imageAlt is string && data.imageAlt.size() <= 200));
+    }
+
+    function isValidJobImageMeta(data) {
+      return data.keys().hasAll(['mimeType', 'ext', 'totalChunks', 'updatedAtMs'])
+        && data.keys().hasOnly(['mimeType', 'ext', 'totalChunks', 'updatedAtMs', 'data'])
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.ext in ['jpg', 'png', 'webp']
+        && data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 20
+        && (data.updatedAtMs is int || data.updatedAtMs is float) && data.updatedAtMs > 0
+        && (!('data' in data) || (data.data is string && data.data.size() >= 1 && data.data.size() <= 900000));
+    }
+
+    function isValidJobImageChunk(data) {
+      return data.keys().hasAll(['data'])
+        && data.keys().hasOnly(['data'])
+        && data.data is string
+        && data.data.size() >= 1
+        && data.data.size() <= 900000;
+    }
+
+    function isValidJobImageData(data) {
+      return isValidJobImageMeta(data) || isValidJobImageChunk(data);
+    }
+
     function isValidOrderFields(data) {
       return data.keys().hasAll([
         'orderCode', 'serviceId', 'serviceName', 'serviceCategory',
@@ -79,6 +134,36 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
       allow list, write: if false;
+    }
+
+    // Public non-PII service catalog: anyone may read; only verified admins can mutate
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if true;
+
+      allow create: if isValidId(serviceId)
+        && isAdmin()
+        && isValidServiceData(incoming())
+        && incoming().id == serviceId;
+
+      allow update: if isValidId(serviceId)
+        && isAdmin()
+        && isValidServiceData(incoming())
+        && incoming().id == existing().id;
+
+      allow delete: if isValidId(serviceId) && isAdmin();
+    }
+
+    // Public non-PII uploaded job photos (by exact image ID only; no list scanning)
+    match /job_images/{imageId} {
+      allow get: if isValidId(imageId);
+      allow list: if false;
+
+      allow create, update: if isValidId(imageId)
+        && isAdmin()
+        && isValidJobImageData(incoming());
+
+      allow delete: if isValidId(imageId) && isAdmin();
     }
 
     // Job Orders: strict PII isolation on read/list; validated creation

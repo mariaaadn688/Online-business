@@ -142,9 +142,122 @@
         "updatedAt"
       ]
     },
+    "ServicePackage": {
+      "title": "ServicePackage",
+      "description": "A public service/job listing displayed in the Online business catalog.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 1000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["maamul", "ganacsi", "suuqgeyn"]
+        },
+        "categoryLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "price": {
+          "type": "number"
+        },
+        "durationDays": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        },
+        "expertName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "expertRating": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "imageAlt": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "deliverables": {
+          "type": "array"
+        },
+        "sortOrder": {
+          "type": "number"
+        },
+        "updatedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "subtitle",
+        "description",
+        "category",
+        "categoryLabel",
+        "price",
+        "durationDays",
+        "expertName",
+        "expertRating",
+        "deliverables",
+        "sortOrder",
+        "updatedAtMs"
+      ]
+    },
+    "JobImage": {
+      "title": "JobImage",
+      "description": "Uploaded job photograph stored inline or in numbered base64 chunks.",
+      "type": "object",
+      "properties": {
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "ext": {
+          "type": "string",
+          "enum": ["jpg", "png", "webp"]
+        },
+        "totalChunks": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 900000
+        },
+        "updatedAtMs": {
+          "type": "number"
+        }
+      },
+      "required": ["data"]
+    },
     "AdminUser": {
       "title": "AdminUser",
-      "description": "Authorized business administrator allowed to view and update all job orders.",
+      "description": "Authorized business administrator allowed to view and update all job orders and catalog items.",
       "type": "object",
       "properties": {
         "email": {
@@ -165,6 +278,18 @@
     }
   },
   "firestore": {
+    "/services/{serviceId}": {
+      "schema": {
+        "$ref": "#/entities/ServicePackage"
+      },
+      "description": "Public catalog of services managed by verified admins."
+    },
+    "/job_images/{imageId}": {
+      "schema": {
+        "$ref": "#/entities/JobImage"
+      },
+      "description": "Uploaded job photos retrieved by image ID; admin-only writes."
+    },
     "/orders/{orderId}": {
       "schema": {
         "$ref": "#/entities/JobOrder"
