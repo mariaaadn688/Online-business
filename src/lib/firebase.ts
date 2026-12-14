@@ -1,57 +1,27 @@
-import { getAnalytics, isSupported } from 'firebase/analytics';
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { initializeFirestore } from 'firebase/firestore';
-import appletFirebaseConfig from '../../firebase-applet-config.json';
-
-const firebaseConfig = {
-  apiKey: 'AIzaSyD5NUQMF1WHJQgg_J00W-jgGWM0Kd1puss',
-  authDomain: 'online-business-ec249.firebaseapp.com',
-  projectId: 'online-business-ec249',
-  storageBucket: 'online-business-ec249.firebasestorage.app',
-  messagingSenderId: '164529657848',
-  appId: '1:164529657848:web:dcfbf5b23236c5bb68680d',
-  measurementId: 'G-1MRWNX28F0',
-};
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-
-const isOwnDomain =
-  typeof window !== 'undefined' &&
-  (window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname.includes('online-business-ec249'));
-
-const authApp = isOwnDomain
-  ? app
-  : initializeApp(
-      {
-        apiKey: appletFirebaseConfig.apiKey,
-        authDomain: appletFirebaseConfig.authDomain,
-        projectId: appletFirebaseConfig.projectId,
-        storageBucket: appletFirebaseConfig.storageBucket,
-        messagingSenderId: appletFirebaseConfig.messagingSenderId,
-        appId: appletFirebaseConfig.appId,
-      },
-      'aistudio-auth',
-    );
-
-export const db = initializeFirestore(app, {
-  experimentalAutoDetectLongPolling: true,
-});
-export const auth = getAuth(authApp);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-void isSupported()
-  .then((supported) => {
-    if (supported) {
-      getAnalytics(app);
+async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
     }
-  })
-  .catch(() => {
-    // Analytics unavailable in restricted browser contexts
-  });
+  }
+}
+
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -107,11 +77,6 @@ export function handleFirestoreError(
 
 let firestoreCheckPromise: Promise<boolean> | null = null;
 
-/**
- * Checks via our server endpoint whether the (default) Firestore database exists
- * on the user's Firebase project, avoiding browser console 404s or 10s SDK timeouts
- * if Firestore has not been provisioned yet in the Firebase Console.
- */
 export async function checkFirestoreAvailable(): Promise<boolean> {
   if (firestoreCheckPromise) {
     return firestoreCheckPromise;

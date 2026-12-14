@@ -1,4 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -41,6 +48,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
+  const adminTokenRef = useRef<string | null>(null);
+  const manualLogoutRef = useRef(false);
+
+  useEffect(() => {
+    adminTokenRef.current = adminToken;
+  }, [adminToken]);
+
   const refreshAdminStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/auth-status');
@@ -57,6 +71,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
+
+      if (firebaseUser && !adminTokenRef.current && !manualLogoutRef.current) {
+        void (async () => {
+          try {
+            const idToken = await firebaseUser.getIdToken();
+            const res = await fetch('/api/admin/google-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ idToken }),
+            });
+            if (res.ok) {
+              const data = await res.json();
+              setAdminToken(data.token);
+              setAdminAuthMethod('google');
+            }
+          } catch {
+            // Silent check only on restore
+          }
+        })();
+      }
     });
     void refreshAdminStatus();
     return unsubscribe;
@@ -116,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithAdminGmail = async (): Promise<boolean> => {
     setAuthError(null);
     setAuthLoading(true);
+    manualLogoutRef.current = false;
     try {
       const credential = await signInWithPopup(auth, googleProvider);
       const idToken = await credential.user.getIdToken();
@@ -172,6 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logoutAdmin = async () => {
+    manualLogoutRef.current = true;
     setAuthError(null);
     if (adminToken) {
       try {

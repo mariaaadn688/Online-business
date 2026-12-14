@@ -1,4 +1,6 @@
 import { User } from 'firebase/auth';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   JobOrder,
   JobOrderFormInput,
@@ -48,7 +50,7 @@ export function validateOrderInput(input: JobOrderFormInput): string | null {
 export async function createJobOrder(
   input: JobOrderFormInput,
   _services: ServicePackage[],
-  _user: User | null,
+  user: User | null,
 ): Promise<JobOrder> {
   const res = await fetch('/api/orders', {
     method: 'POST',
@@ -59,7 +61,41 @@ export async function createJobOrder(
   if (!res.ok) {
     throw new Error(data.error || 'Dalabka lama diri karin xilligan.');
   }
-  return data.order as JobOrder;
+  const order = data.order as JobOrder;
+
+  const ownerId = user && user.emailVerified ? user.uid : 'guest';
+  try {
+    await setDoc(doc(db, 'orders', order.id), {
+      orderCode: order.orderCode,
+      serviceId: order.serviceId,
+      serviceName: order.serviceName,
+      serviceCategory: order.serviceCategory,
+      basePrice: order.basePrice,
+      speedTier: order.speedTier,
+      speedFee: order.speedFee,
+      totalPrice: order.totalPrice,
+      estimatedDays: order.estimatedDays,
+      customerName: order.customerName,
+      location: order.location,
+      phone: order.phone,
+      whatsapp: order.whatsapp,
+      companyName: order.companyName,
+      brief: order.brief,
+      status: 'cusub',
+      assignedExpert: order.assignedExpert,
+      ownerId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    try {
+      handleFirestoreError(err, OperationType.CREATE, `orders/${order.id}`);
+    } catch {
+      // Server persistence already succeeded; keep customer order flow intact
+    }
+  }
+
+  return order;
 }
 
 export async function fetchDiwaankaOrders(adminToken: string): Promise<JobOrder[]> {

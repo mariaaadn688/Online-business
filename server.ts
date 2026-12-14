@@ -1085,25 +1085,52 @@ async function startServer(): Promise<void> {
 
   let cachedFirestoreAvailable: { available: boolean; checkedAt: number } | null = null;
 
-  // Server-side check avoids browser console 404 errors when (default) Firestore DB is not provisioned yet
+  // Server-side check avoids browser console 404 errors when Firestore DB is not provisioned yet
   app.get('/api/firebase-status', async (_req: Request, res: Response) => {
     if (cachedFirestoreAvailable && Date.now() - cachedFirestoreAvailable.checkedAt < 60_000) {
       res.json({ firestoreAvailable: cachedFirestoreAvailable.available });
       return;
     }
     try {
-      const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/test/connection`;
-      const probe = await fetch(url, {
-        method: 'GET',
-        signal: AbortSignal.timeout(3500),
-      });
+      let appletProjectId = 'strategic-calling-x6t0w';
+      let appletDbId = 'ai-studio-9dbb1ac4-14e5-40b3-8c03-a24dc30f5a39';
+      try {
+        const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+        if (fs.existsSync(cfgPath)) {
+          const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+            projectId?: string;
+            firestoreDatabaseId?: string;
+          };
+          if (cfg.projectId) appletProjectId = cfg.projectId;
+          if (cfg.firestoreDatabaseId) appletDbId = cfg.firestoreDatabaseId;
+        }
+      } catch {
+        // Use defaults
+      }
+
+      const probeUrls = [
+        `https://firestore.googleapis.com/v1/projects/${appletProjectId}/databases/${encodeURIComponent(appletDbId)}/documents/test/connection`,
+        `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/test/connection`,
+      ];
+
       let available = false;
-      if (probe.ok || probe.status === 403) {
-        available = true;
-      } else if (probe.status === 404) {
-        const body = await probe.json().catch(() => null);
-        const msg = String(body?.error?.message ?? '');
-        available = !msg.includes('does not exist');
+      for (const url of probeUrls) {
+        const probe = await fetch(url, {
+          method: 'GET',
+          signal: AbortSignal.timeout(3500),
+        });
+        if (probe.ok || probe.status === 403) {
+          available = true;
+          break;
+        }
+        if (probe.status === 404) {
+          const body = await probe.json().catch(() => null);
+          const msg = String(body?.error?.message ?? '');
+          if (!msg.includes('does not exist')) {
+            available = true;
+            break;
+          }
+        }
       }
       cachedFirestoreAvailable = { available, checkedAt: Date.now() };
       res.json({ firestoreAvailable: available });
