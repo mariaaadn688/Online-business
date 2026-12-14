@@ -130,12 +130,15 @@ export function HomePage({
 
               <div className="p-4 bg-surface-container-lowest border-t border-outline-variant flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <span className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-secondary-container text-on-secondary-container shrink-0">
-                    <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-                  </span>
+                  <img
+                    src="/assets/aistudio/IMG-20261214-WA0011_6f823622.jpg"
+                    alt="Online business logo"
+                    className="h-10 w-auto rounded-md bg-black object-contain shrink-0 border border-outline-variant"
+                  />
                   <div className="flex flex-col">
-                    <span className="text-sm font-semibold text-on-surface">
-                      Kooxaha la hubiyey
+                    <span className="text-sm font-semibold text-on-surface flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+                      <span>Kooxaha la hubiyey</span>
                     </span>
                     <span className="text-xs text-on-surface-variant">
                       Maamul, suuqgeyn, iyo la-talin ganacsi

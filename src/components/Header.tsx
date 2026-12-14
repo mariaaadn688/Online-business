@@ -26,29 +26,17 @@ export function Header({ activeView, onNavigate }: HeaderProps) {
   return (
     <header className="sticky top-0 z-40 bg-surface-container-lowest border-b border-outline-variant">
       <div className="max-w-6xl mx-auto px-4 sm:px-5 h-14 md:h-16 flex items-center justify-between gap-6">
-        {/* Zone 1: Brand Title */}
+        {/* Zone 1: Brand Logo & Title */}
         <button
           type="button"
           onClick={() => handleNav('home')}
-          className="flex items-center gap-2 whitespace-nowrap shrink-0 text-left focus-visible:outline-2 focus-visible:outline-primary rounded-md"
+          className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus-visible:outline-2 focus-visible:outline-primary rounded-md"
         >
-          <span className="inline-flex items-center justify-center w-8 h-8 rounded-md bg-primary text-on-primary shrink-0">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M4 7C4 5.34315 5.34315 4 7 4H17C18.6569 4 20 5.34315 20 7V11H14C12.3431 11 11 12.3431 11 14V20H7C5.34315 20 4 18.6569 4 17V7Z"
-                fill="currentColor"
-              />
-              <rect
-                x="13"
-                y="13"
-                width="7"
-                height="7"
-                rx="2"
-                fill="currentColor"
-                fillOpacity="0.55"
-              />
-            </svg>
-          </span>
+          <img
+            src="/assets/aistudio/IMG-20261214-WA0011_6f823622.jpg"
+            alt="Online business logo"
+            className="h-9 md:h-10 w-auto rounded-md bg-black object-contain shrink-0 border border-outline-variant"
+          />
           <span className="font-headline text-base md:text-lg font-bold text-on-surface tracking-tight">
             Online business
           </span>
