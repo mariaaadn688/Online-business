@@ -7,17 +7,32 @@ import React, {
   useState,
 } from 'react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
 import { readJsonSafe } from '../lib/http';
 
-export interface AdminAuthStatus {
-  envConfigured: boolean;
-  passwordClaimed: boolean;
+const ADMIN_EMAIL_SHA256 =
+  'f6a8263bf8430037b3dbd7b94b7741f3660a361abf652f2c0445ccd7badbafc6';
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value.trim().toLowerCase());
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function isAuthorizedStaticAdmin(firebaseUser: User): Promise<boolean> {
+  const email = (firebaseUser.email || '').trim().toLowerCase();
+  if (!email || !firebaseUser.emailVerified) return false;
+  const hash = await sha256Hex(email);
+  return hash === ADMIN_EMAIL_SHA256;
 }
 
 interface AuthContextValue {
@@ -25,13 +40,8 @@ interface AuthContextValue {
   authReady: boolean;
   adminToken: string | null;
   isAdminAuthenticated: boolean;
-  adminAuthMethod: 'password' | 'google' | null;
-  adminStatus: AdminAuthStatus | null;
   authError: string | null;
   authLoading: boolean;
-  refreshAdminStatus: () => Promise<void>;
-  claimAdminPassword: (password: string) => Promise<boolean>;
-  loginWithAdminPassword: (password: string) => Promise<boolean>;
   loginWithAdminGmail: () => Promise<boolean>;
   logoutAdmin: () => Promise<void>;
 }
@@ -44,163 +54,171 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Kept strictly in JS/React memory (never localStorage/sessionStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminAuthMethod, setAdminAuthMethod] = useState<'password' | 'google' | null>(null);
-  const [adminStatus, setAdminStatus] = useState<AdminAuthStatus | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
 
   const adminTokenRef = useRef<string | null>(null);
   const manualLogoutRef = useRef(false);
+  const loginInFlightRef = useRef(false);
 
   useEffect(() => {
     adminTokenRef.current = adminToken;
   }, [adminToken]);
 
-  const refreshAdminStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/admin/auth-status');
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const data = (await res.json()) as AdminAuthStatus;
-        setAdminStatus(data);
+  const exchangeGoogleAdminToken = useCallback(
+    async (firebaseUser: User, silent: boolean): Promise<boolean> => {
+      try {
+        const idToken = await firebaseUser.getIdToken(true);
+        const res = await fetch('/api/admin/google-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        });
+        const contentType = res.headers.get('content-type') || '';
+
+        // Backend API active
+        if (contentType.includes('application/json')) {
+          const data = await readJsonSafe<{ token?: string; error?: string }>(
+            res,
+            'Xaqiijinta Google way fashilantay.',
+          );
+          if (!res.ok || !data.token) {
+            await signOut(auth).catch(() => {});
+            setAdminToken(null);
+            if (!silent) {
+              setAuthError(
+                data.error ||
+                  'Qaybtan waa maamulka bis. Gmail-kan looma oggola inuu galo.',
+              );
+            }
+            return false;
+          }
+          setAdminToken(data.token);
+          return true;
+        }
+
+        // Static-host fallback (e.g. Netlify without server.ts)
+        const allowedStatic = await isAuthorizedStaticAdmin(firebaseUser);
+        if (!allowedStatic) {
+          await signOut(auth).catch(() => {});
+          setAdminToken(null);
+          if (!silent) {
+            setAuthError(
+              'Qaybtan waa maamulka bis. Gmail-kan looma oggola inuu galo.',
+            );
+          }
+          return false;
+        }
+        setAdminToken(idToken);
+        return true;
+      } catch {
+        // Network error talking to /api/admin/google-login: fallback to Firebase user verification
+        const allowedStatic = await isAuthorizedStaticAdmin(firebaseUser);
+        if (allowedStatic) {
+          const idToken = await firebaseUser.getIdToken().catch(() => '');
+          if (idToken) {
+            setAdminToken(idToken);
+            return true;
+          }
+        }
+        if (!silent) {
+          setAuthError('Xiriirka xaqiijinta Google wuu go’ay. Fadlan mar kale isku day.');
+        }
+        return false;
       }
-    } catch {
-      // Ignore network hiccup
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
+    let active = true;
+
+    // Handle redirect return if popup was blocked on mobile/webview
+    void (async () => {
+      try {
+        const redirectResult = await getRedirectResult(auth);
+        if (active && redirectResult?.user) {
+          manualLogoutRef.current = false;
+          loginInFlightRef.current = true;
+          setAuthLoading(true);
+          await exchangeGoogleAdminToken(redirectResult.user, false);
+          if (active) setAuthLoading(false);
+          loginInFlightRef.current = false;
+        }
+      } catch (err) {
+        if (active) {
+          setAuthLoading(false);
+          loginInFlightRef.current = false;
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code)
+              : '';
+          if (code === 'auth/unauthorized-domain') {
+            const host = typeof window !== 'undefined' ? window.location.hostname : '';
+            setAuthError(
+              `Domain-kan (${host}) laguma darin Firebase Authorized Domains. Ku dar Firebase Console -> Authentication -> Settings -> Authorized domains.`,
+            );
+          } else if (code) {
+            setAuthError('Gelitaanka Google waa la dhammaystiri waayey. Fadlan mar kale isku day.');
+          }
+        }
+      }
+    })();
+
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setAuthReady(true);
 
-      if (firebaseUser && !adminTokenRef.current && !manualLogoutRef.current) {
-        void (async () => {
-          try {
-            const idToken = await firebaseUser.getIdToken();
-            const res = await fetch('/api/admin/google-login', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ idToken }),
-            });
-            const contentType = res.headers.get('content-type') || '';
-            if (res.ok && contentType.includes('application/json')) {
-              const data = (await res.json()) as { token?: string };
-              if (data.token) {
-                setAdminToken(data.token);
-                setAdminAuthMethod('google');
-              }
-            }
-          } catch {
-            // Silent check only on restore
-          }
-        })();
+      if (
+        firebaseUser &&
+        !adminTokenRef.current &&
+        !manualLogoutRef.current &&
+        !loginInFlightRef.current
+      ) {
+        void exchangeGoogleAdminToken(firebaseUser, true);
       }
     });
-    void refreshAdminStatus();
-    return unsubscribe;
-  }, [refreshAdminStatus]);
 
-  const claimAdminPassword = async (password: string): Promise<boolean> => {
-    setAuthError(null);
-    setAuthLoading(true);
-    try {
-      const res = await fetch('/api/admin/claim-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await readJsonSafe<{ token?: string; error?: string }>(
-        res,
-        'Password-ka lama dejin karin. Hubi in server-ku shaqaynayo.',
-      );
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Password-ka lama dejin karin.');
-        return false;
-      }
-      setAdminToken(data.token);
-      setAdminAuthMethod('password');
-      await refreshAdminStatus();
-      return true;
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Xiriirka server-ka ayaa go’ay.',
-      );
-      return false;
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const loginWithAdminPassword = async (password: string): Promise<boolean> => {
-    setAuthError(null);
-    setAuthLoading(true);
-    try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
-      });
-      const data = await readJsonSafe<{ token?: string; error?: string }>(
-        res,
-        'Gelitaanka maamulka wuxuu u baahan yahay server shaqaynaya.',
-      );
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Password-ku wuu khaldan yahay.');
-        return false;
-      }
-      setAdminToken(data.token);
-      setAdminAuthMethod('password');
-      return true;
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Xiriirka server-ka ayaa go’ay.',
-      );
-      return false;
-    } finally {
-      setAuthLoading(false);
-    }
-  };
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [exchangeGoogleAdminToken]);
 
   const loginWithAdminGmail = async (): Promise<boolean> => {
     setAuthError(null);
     setAuthLoading(true);
     manualLogoutRef.current = false;
+    loginInFlightRef.current = true;
+
     try {
       const credential = await signInWithPopup(auth, googleProvider);
-      const idToken = await credential.user.getIdToken();
-      const res = await fetch('/api/admin/google-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
-      const data = await readJsonSafe<{ token?: string; error?: string }>(
-        res,
-        'Server-ka xaqiijinta lama gaari karin goobtan.',
-      );
-      if (!res.ok || !data.token) {
-        await signOut(auth);
-        setAuthError(
-          data.error || 'Qaybtan waa maamulka bis. Gmail-kan looma oggola inuu galo.',
-        );
-        return false;
-      }
-      setAdminToken(data.token);
-      setAdminAuthMethod('google');
-      return true;
+      return await exchangeGoogleAdminToken(credential.user, false);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
+
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/web-storage-unsupported'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return false;
+        } catch {
+          setAuthError(
+            'Browser-ku wuu xiray daaqadda Google Sign-In. Fadlan oggolow popups oo mar kale isku day.',
+          );
+          return false;
+        }
+      }
+
       if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : '';
         setAuthError(
-          `Domain-kan (${host}) weli laguma darin Firebase Authorized Domains. Ku dar Firebase Console ama ku gal ADMIN Password hoose.`,
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError(
-          'Browser-ku wuu xiray daaqadda Google Sign-In. Fadlan oggolow popups ama isticmaal ADMIN Password.',
+          `Domain-kan (${host}) weli laguma darin Firebase Authorized Domains. Ku dar Firebase Console -> Authentication -> Settings -> Authorized domains.`,
         );
       } else if (
         code === 'auth/popup-closed-by-user' ||
@@ -209,8 +227,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthError('Gelitaanka Google waa la joojiyay. Fadlan mar kale isku day.');
       } else if (code === 'auth/operation-not-allowed') {
         setAuthError(
-          'Google Sign-In kama shidna Firebase Console. Ka shid Authentication -> Sign-in method ama isticmaal ADMIN Password.',
+          'Google Sign-In kama shidna Firebase Console. Ka shid Authentication -> Sign-in method.',
         );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Xiriirka internet-ka ayaa go’an. Hubi shabakadda oo mar kale isku day.');
       } else {
         setAuthError(
           err instanceof Error
@@ -220,6 +240,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return false;
     } finally {
+      loginInFlightRef.current = false;
       setAuthLoading(false);
     }
   };
@@ -238,9 +259,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
     setAdminToken(null);
-    setAdminAuthMethod(null);
     if (auth.currentUser) {
-      await signOut(auth);
+      await signOut(auth).catch(() => {});
     }
   };
 
@@ -251,13 +271,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authReady,
         adminToken,
         isAdminAuthenticated: Boolean(adminToken),
-        adminAuthMethod,
-        adminStatus,
         authError,
         authLoading,
-        refreshAdminStatus,
-        claimAdminPassword,
-        loginWithAdminPassword,
         loginWithAdminGmail,
         logoutAdmin,
       }}

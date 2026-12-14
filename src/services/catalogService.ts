@@ -344,48 +344,206 @@ export async function fetchServices(): Promise<ServicePackage[]> {
   return fsServices ?? SERVICE_PACKAGES;
 }
 
+const CATEGORY_LABELS: Record<ServiceCategory, string> = {
+  maamul: 'Maamulka kooxda',
+  ganacsi: 'Ganacsiga',
+  suuqgeyn: 'Suuqgeynta',
+};
+
+function sanitizeSlugId(title: string): string {
+  const base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const rand = Math.floor(100000 + Math.random() * 900000).toString(16);
+  return `${base || 'shaqo'}-${rand}`;
+}
+
+function buildFsServiceFields(
+  svc: ServicePackage,
+  sortOrder: number,
+): Record<string, FsVal> {
+  const deliverables =
+    svc.deliverables.length > 0
+      ? svc.deliverables
+      : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'];
+  const fields: Record<string, FsVal> = {
+    id: { stringValue: svc.id },
+    title: { stringValue: svc.title },
+    subtitle: { stringValue: svc.subtitle },
+    description: { stringValue: svc.description },
+    category: { stringValue: svc.category },
+    categoryLabel: { stringValue: svc.categoryLabel },
+    price: { integerValue: String(Math.round(svc.price)) },
+    durationDays: { stringValue: svc.durationDays },
+    expertName: { stringValue: svc.expertName },
+    expertRating: { stringValue: svc.expertRating || '5.0/5' },
+    deliverables: {
+      arrayValue: {
+        values: deliverables.map((item) => ({ stringValue: item })),
+      },
+    },
+    sortOrder: { integerValue: String(Math.round(sortOrder)) },
+    updatedAtMs: { integerValue: String(Date.now()) },
+  };
+  if (svc.imageUrl) {
+    fields.imageUrl = { stringValue: svc.imageUrl };
+    fields.imageAlt = { stringValue: svc.imageAlt || svc.title };
+  }
+  return fields;
+}
+
 export async function uploadJobImage(
   dataUrl: string,
   adminToken: string,
 ): Promise<string> {
-  const res = await fetch('/api/services/upload-image', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${adminToken}`,
-    },
-    body: JSON.stringify({ dataUrl }),
-  });
-  const data = await readJsonSafe<{ imageUrl?: string; error?: string }>(
-    res,
-    'Sawirka lama soo gelin karin xilligan.',
-  );
-  if (!res.ok || !data.imageUrl) {
-    throw new Error(data.error || 'Sawirka lama soo gelin karin.');
+  try {
+    const res = await fetch('/api/services/upload-image', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ dataUrl }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await readJsonSafe<{ imageUrl?: string; error?: string }>(
+        res,
+        'Sawirka lama soo gelin karin xilligan.',
+      );
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'Sawirka lama soo gelin karin.');
+      }
+      return String(data.imageUrl);
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+      throw err;
+    }
   }
-  return String(data.imageUrl);
+
+  // Static-host fallback: save directly to Firestore job_images
+  const match = dataUrl.match(
+    /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/,
+  );
+  if (!match) {
+    throw new Error('Fadlan dooro sawir sax ah (PNG, JPG, ama WEBP).');
+  }
+  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const base64 = match[2];
+  const uuid =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+  const imageId = `job_${uuid}`;
+  const CHUNK_SIZE = 600_000;
+  const now = Date.now();
+
+  if (base64.length <= CHUNK_SIZE) {
+    const r = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          mimeType: { stringValue: mimeType },
+          ext: { stringValue: ext },
+          totalChunks: { integerValue: '1' },
+          data: { stringValue: base64 },
+          updatedAtMs: { integerValue: String(now) },
+        },
+      }),
+    });
+    if (!r.ok) throw new Error('Sawirka lama kaydin karin.');
+  } else {
+    const totalChunks = Math.ceil(base64.length / CHUNK_SIZE);
+    for (let i = 0; i < totalChunks; i++) {
+      const cr = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}_c${i}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            data: { stringValue: base64.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) },
+          },
+        }),
+      });
+      if (!cr.ok) throw new Error('Sawirka lama kaydin karin.');
+    }
+    const mr = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          mimeType: { stringValue: mimeType },
+          ext: { stringValue: ext },
+          totalChunks: { integerValue: String(totalChunks) },
+          updatedAtMs: { integerValue: String(now) },
+        },
+      }),
+    });
+    if (!mr.ok) throw new Error('Sawirka lama kaydin karin.');
+  }
+
+  return `/api/job-images/${imageId}`;
 }
 
 export async function createServiceItem(
   payload: ServiceMutationPayload,
   adminToken: string,
 ): Promise<ServicePackage> {
-  const res = await fetch('/api/services', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${adminToken}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const data = await readJsonSafe<{ service?: ServicePackage; error?: string }>(
-    res,
-    'Shaqada lama kaydin karin xilligan.',
-  );
-  if (!res.ok || !data.service) {
-    throw new Error(data.error || 'Shaqada lama kaydin karin.');
+  try {
+    const res = await fetch('/api/services', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await readJsonSafe<{ service?: ServicePackage; error?: string }>(
+        res,
+        'Shaqada lama kaydin karin xilligan.',
+      );
+      if (!res.ok || !data.service) {
+        throw new Error(data.error || 'Shaqada lama kaydin karin.');
+      }
+      return data.service;
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+      throw err;
+    }
   }
-  return data.service;
+
+  const created: ServicePackage = {
+    id: sanitizeSlugId(payload.title),
+    title: payload.title,
+    subtitle: payload.subtitle,
+    description: payload.description,
+    category: payload.category,
+    categoryLabel: CATEGORY_LABELS[payload.category],
+    price: Math.round(payload.price),
+    durationDays: payload.durationDays,
+    expertName: payload.expertName,
+    expertRating: '5.0/5',
+    ...(payload.imageUrl ? { imageUrl: payload.imageUrl, imageAlt: payload.title } : {}),
+    deliverables:
+      payload.deliverables.length > 0
+        ? payload.deliverables
+        : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'],
+  };
+
+  const fsRes = await fetch(`${FIRESTORE_REST_BASE}/services/${encodeURIComponent(created.id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: buildFsServiceFields(created, -Date.now()) }),
+  });
+  if (!fsRes.ok) throw new Error('Shaqada lama kaydin karin.');
+  return created;
 }
 
 export async function updateServiceItem(
@@ -393,39 +551,89 @@ export async function updateServiceItem(
   payload: ServiceMutationPayload,
   adminToken: string,
 ): Promise<ServicePackage> {
-  const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${adminToken}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const data = await readJsonSafe<{ service?: ServicePackage; error?: string }>(
-    res,
-    'Shaqada lama cusboonaysiin karin xilligan.',
-  );
-  if (!res.ok || !data.service) {
-    throw new Error(data.error || 'Shaqada lama cusboonaysiin karin.');
+  try {
+    const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await readJsonSafe<{ service?: ServicePackage; error?: string }>(
+        res,
+        'Shaqada lama cusboonaysiin karin xilligan.',
+      );
+      if (!res.ok || !data.service) {
+        throw new Error(data.error || 'Shaqada lama cusboonaysiin karin.');
+      }
+      return data.service;
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+      throw err;
+    }
   }
-  return data.service;
+
+  const updated: ServicePackage = {
+    id,
+    title: payload.title,
+    subtitle: payload.subtitle,
+    description: payload.description,
+    category: payload.category,
+    categoryLabel: CATEGORY_LABELS[payload.category],
+    price: Math.round(payload.price),
+    durationDays: payload.durationDays,
+    expertName: payload.expertName,
+    expertRating: '5.0/5',
+    ...(payload.imageUrl ? { imageUrl: payload.imageUrl, imageAlt: payload.title } : {}),
+    deliverables:
+      payload.deliverables.length > 0
+        ? payload.deliverables
+        : ['Qorshe shaqo oo dhammaystiran', 'Warbixin iyo dabagal joogto ah'],
+  };
+
+  const fsRes = await fetch(`${FIRESTORE_REST_BASE}/services/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: buildFsServiceFields(updated, 0) }),
+  });
+  if (!fsRes.ok) throw new Error('Shaqada lama cusboonaysiin karin.');
+  return updated;
 }
 
 export async function deleteServiceItem(
   id: string,
   adminToken: string,
 ): Promise<void> {
-  const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${adminToken}`,
-    },
-  });
-  const data = await readJsonSafe<{ ok?: boolean; error?: string }>(
-    res,
-    'Shaqada lama tirtiri karin xilligan.',
-  );
-  if (!res.ok) {
-    throw new Error(data.error || 'Shaqada lama tirtiri karin.');
+  try {
+    const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+      },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await readJsonSafe<{ ok?: boolean; error?: string }>(
+        res,
+        'Shaqada lama tirtiri karin xilligan.',
+      );
+      if (!res.ok) {
+        throw new Error(data.error || 'Shaqada lama tirtiri karin.');
+      }
+      return;
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('Failed to fetch')) {
+      throw err;
+    }
   }
+
+  const fsRes = await fetch(`${FIRESTORE_REST_BASE}/services/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!fsRes.ok) throw new Error('Shaqada lama tirtiri karin.');
 }

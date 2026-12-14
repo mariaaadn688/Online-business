@@ -49,15 +49,10 @@ interface JobOrder {
   updatedAtMs: number;
 }
 
-interface AdminCreds {
-  salt: string;
-  passwordHash: string;
-}
-
 interface AdminSession {
   role: 'admin';
-  authMethod: 'password' | 'google';
-  email?: string;
+  authMethod: 'google';
+  email: string;
   expiresAt: number;
 }
 
@@ -75,7 +70,6 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(process.cwd(), 'public', 'uploads');
 const SERVICES_FILE = path.join(DATA_DIR, 'services.json');
 const ORDERS_FILE = path.join(DATA_DIR, 'orders.json');
-const ADMIN_FILE = path.join(DATA_DIR, 'admin.json');
 
 const CATEGORY_LABELS: Record<ServiceCategory, string> = {
   maamul: 'Maamulka kooxda',
@@ -228,41 +222,13 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   fs.renameSync(tmpFile, filePath);
 }
 
-function readAdminCreds(): AdminCreds | null {
-  const creds = readJsonFile<AdminCreds | null>(ADMIN_FILE, null);
-  if (!creds || typeof creds.salt !== 'string' || typeof creds.passwordHash !== 'string') {
-    return null;
-  }
-  return creds;
-}
-
-function hashPasswordScrypt(password: string, salt: string): string {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
-}
-
-function verifyScryptPassword(password: string, creds: AdminCreds): boolean {
-  const candidate = Buffer.from(hashPasswordScrypt(password, creds.salt), 'hex');
-  const expected = Buffer.from(creds.passwordHash, 'hex');
-  if (candidate.length !== expected.length) return false;
-  return crypto.timingSafeEqual(candidate, expected);
-}
-
-function verifyEnvPassword(password: string, expectedPassword: string): boolean {
-  const candidateHash = crypto.createHash('sha256').update(password).digest();
-  const expectedHash = crypto.createHash('sha256').update(expectedPassword).digest();
-  return crypto.timingSafeEqual(candidateHash, expectedHash);
-}
-
 const activeSessions = new Map<string, AdminSession>();
 
-function createAdminSession(
-  authMethod: 'password' | 'google',
-  email?: string,
-): string {
+function createAdminSession(email: string): string {
   const token = crypto.randomBytes(32).toString('hex');
   activeSessions.set(token, {
     role: 'admin',
-    authMethod,
+    authMethod: 'google',
     email,
     expiresAt: Date.now() + SESSION_TTL_MS,
   });
@@ -276,19 +242,45 @@ function getBearerToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+async function requireAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   const token = getBearerToken(req);
   if (!token) {
     res.status(401).json({ error: 'Fadlan ku gal akoonka maamulka.' });
     return;
   }
   const session = activeSessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
-    activeSessions.delete(token);
-    res.status(401).json({ error: 'Waqtigii gelitaanka wuu dhacay. Fadlan mar kale gal.' });
+  if (session) {
+    if (session.expiresAt < Date.now()) {
+      activeSessions.delete(token);
+      res.status(401).json({ error: 'Waqtigii gelitaanka wuu dhacay. Fadlan mar kale gal.' });
+      return;
+    }
+    next();
     return;
   }
-  next();
+
+  // Also allow a fresh Firebase ID token directly so server restarts never drop admin access
+  if (token.split('.').length === 3) {
+    try {
+      const verified = await verifyFirebaseIdToken(token);
+      if (verified.emailVerified && verified.email === ADMIN_EMAIL) {
+        next();
+        return;
+      }
+      res.status(403).json({
+        error: 'Qaybtan waa maamulka bis. Gmail-kan looma oggola inuu galo.',
+      });
+      return;
+    } catch {
+      // Fall through to 401
+    }
+  }
+
+  res.status(401).json({ error: 'Waqtigii gelitaanka wuu dhacay. Fadlan mar kale gal.' });
 }
 
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null =
@@ -316,6 +308,19 @@ async function getGooglePublicCerts(forceRefresh = false): Promise<Record<string
   return certs;
 }
 
+function readAppletFirebaseApiKey(): string {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { apiKey?: string };
+      return typeof cfg.apiKey === 'string' ? cfg.apiKey.trim() : '';
+    }
+  } catch {
+    // Ignore config read errors
+  }
+  return '';
+}
+
 async function verifyFirebaseIdToken(
   idToken: string,
 ): Promise<{ email: string; emailVerified: boolean }> {
@@ -338,32 +343,16 @@ async function verifyFirebaseIdToken(
     sub?: string;
     email?: string;
     email_verified?: boolean;
+    firebase?: {
+      sign_in_provider?: string;
+      identities?: {
+        email?: string[];
+      };
+    };
   };
 
   if (header.alg !== 'RS256' || !header.kid) {
     throw new Error('Unsupported token algorithm');
-  }
-
-  let certs = await getGooglePublicCerts();
-  let cert = certs[header.kid];
-  if (!cert) {
-    certs = await getGooglePublicCerts(true);
-    cert = certs[header.kid];
-  }
-  if (!cert) {
-    throw new Error('Unknown signing key');
-  }
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-
-  const signatureValid = verifier.verify(
-    cert,
-    Buffer.from(signatureB64, 'base64url'),
-  );
-  if (!signatureValid) {
-    throw new Error('Invalid token signature');
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
@@ -378,10 +367,65 @@ async function verifyFirebaseIdToken(
     throw new Error('Token claims verification failed');
   }
 
-  return {
-    email: String(payload.email || '').toLowerCase(),
-    emailVerified: Boolean(payload.email_verified),
-  };
+  try {
+    let certs = await getGooglePublicCerts();
+    let cert = certs[header.kid];
+    if (!cert) {
+      certs = await getGooglePublicCerts(true);
+      cert = certs[header.kid];
+    }
+    if (!cert) {
+      throw new Error('Unknown signing key');
+    }
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+
+    const signatureValid = verifier.verify(
+      cert,
+      Buffer.from(signatureB64, 'base64url'),
+    );
+    if (!signatureValid) {
+      throw new Error('Invalid token signature');
+    }
+
+    const rawEmail =
+      payload.email || payload.firebase?.identities?.email?.[0] || '';
+    const isGoogleProvider =
+      payload.firebase?.sign_in_provider === 'google.com';
+
+    return {
+      email: String(rawEmail).trim().toLowerCase(),
+      emailVerified: Boolean(payload.email_verified || (isGoogleProvider && rawEmail)),
+    };
+  } catch (certErr) {
+    // Fallback to Google Identity Toolkit accounts:lookup if x509 cert fetch fails transiently
+    const apiKey = readAppletFirebaseApiKey();
+    if (!apiKey) throw certErr;
+
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(6000),
+      },
+    );
+    if (!lookupRes.ok) throw certErr;
+
+    const lookupData = (await lookupRes.json()) as {
+      users?: Array<{ email?: string; emailVerified?: boolean }>;
+    };
+    const account = lookupData.users?.[0];
+    if (!account?.email) throw certErr;
+
+    return {
+      email: String(account.email).trim().toLowerCase(),
+      emailVerified: Boolean(account.emailVerified),
+    };
+  }
 }
 
 function isSafeImageUrl(url: string): boolean {
@@ -1139,79 +1183,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Admin auth status (never returns secrets)
-  app.get('/api/admin/auth-status', (_req: Request, res: Response) => {
-    const envConfigured = Boolean(process.env.ADMIN_PASSWORD?.trim());
-    const passwordClaimed = Boolean(readAdminCreds());
-    res.json({
-      envConfigured,
-      passwordClaimed,
-    });
-  });
-
-  // First-run password claim when ADMIN_PASSWORD env var is unset and no local hash exists
-  app.post('/api/admin/claim-password', (req: Request, res: Response) => {
-    if (process.env.ADMIN_PASSWORD?.trim() || readAdminCreds()) {
-      res.status(409).json({
-        error: 'Password-ka maamulka horay ayaa loo dejiyey. Fadlan ku gal password-kaaga.',
-      });
-      return;
-    }
-
-    const password =
-      typeof req.body?.password === 'string' ? req.body.password : '';
-    if (password.length < 6 || password.length > 128) {
-      res.status(400).json({
-        error: 'Password-ku waa inuu ka koobnaadaa ugu yaraan 6 xaraf.',
-      });
-      return;
-    }
-
-    const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPasswordScrypt(password, salt);
-    writeJsonAtomic(ADMIN_FILE, { salt, passwordHash });
-
-    const token = createAdminSession('password');
-    res.status(201).json({ token, authMethod: 'password' });
-  });
-
-  // Password login
-  app.post('/api/admin/login', (req: Request, res: Response) => {
-    const password =
-      typeof req.body?.password === 'string' ? req.body.password : '';
-    if (!password) {
-      res.status(400).json({ error: 'Fadlan geli password-ka maamulka.' });
-      return;
-    }
-
-    const envPassword = process.env.ADMIN_PASSWORD?.trim();
-    if (envPassword) {
-      if (!verifyEnvPassword(password, envPassword)) {
-        res.status(401).json({ error: 'Password-ka maamulka wuu khaldan yahay.' });
-        return;
-      }
-      const token = createAdminSession('password');
-      res.json({ token, authMethod: 'password' });
-      return;
-    }
-
-    const creds = readAdminCreds();
-    if (!creds) {
-      res.status(400).json({
-        error: 'Password weli lama dejin. Fadlan marka hore samee password-ka maamulka.',
-      });
-      return;
-    }
-
-    if (!verifyScryptPassword(password, creds)) {
-      res.status(401).json({ error: 'Password-ka maamulka wuu khaldan yahay.' });
-      return;
-    }
-
-    const token = createAdminSession('password');
-    res.json({ token, authMethod: 'password' });
-  });
-
   // Single authorized Gmail login (verifies Firebase ID token server-side)
   app.post('/api/admin/google-login', async (req: Request, res: Response) => {
     const idToken =
@@ -1230,8 +1201,8 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const token = createAdminSession('google', verified.email);
-      res.json({ token, authMethod: 'google', email: verified.email });
+      const token = createAdminSession(verified.email);
+      res.json({ token, authMethod: 'google' });
     } catch {
       res.status(401).json({ error: 'Xaqiijinta Google way fashilantay.' });
     }
@@ -1247,11 +1218,10 @@ async function startServer(): Promise<void> {
 
   app.get('/api/admin/me', requireAdmin, (req: Request, res: Response) => {
     const token = getBearerToken(req)!;
-    const session = activeSessions.get(token)!;
+    const session = activeSessions.get(token);
     res.json({
       authenticated: true,
-      authMethod: session.authMethod,
-      email: session.email ?? null,
+      authMethod: session?.authMethod ?? 'google',
     });
   });
 

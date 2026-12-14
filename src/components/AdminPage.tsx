@@ -6,7 +6,6 @@ import {
   ExternalLink,
   FileSpreadsheet,
   ImagePlus,
-  KeyRound,
   LogOut,
   Mail,
   Phone,
@@ -265,20 +264,11 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
   const {
     adminToken,
     isAdminAuthenticated,
-    adminAuthMethod,
-    adminStatus,
     authError,
     authLoading,
-    claimAdminPassword,
-    loginWithAdminPassword,
     loginWithAdminGmail,
     logoutAdmin,
   } = useAuth();
-
-  // Auth gate inputs
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
-  const [localAuthError, setLocalAuthError] = useState<string | null>(null);
 
   // Admin workspace tabs
   const [activeTab, setActiveTab] = useState<AdminTab>('diwaanka');
@@ -433,38 +423,6 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     });
   }, [orders, statusFilter, orderSearch]);
 
-  const needsFirstRunClaim =
-    adminStatus !== null &&
-    !adminStatus.envConfigured &&
-    !adminStatus.passwordClaimed;
-
-  const handlePasswordSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setLocalAuthError(null);
-
-    if (needsFirstRunClaim) {
-      if (passwordInput.length < 6) {
-        setLocalAuthError('Password-ku waa inuu ka koobnaadaa ugu yaraan 6 xaraf.');
-        return;
-      }
-      if (passwordInput !== confirmPasswordInput) {
-        setLocalAuthError('Labada password isma laha.');
-        return;
-      }
-      const ok = await claimAdminPassword(passwordInput);
-      if (ok) {
-        setPasswordInput('');
-        setConfirmPasswordInput('');
-      }
-      return;
-    }
-
-    const ok = await loginWithAdminPassword(passwordInput);
-    if (ok) {
-      setPasswordInput('');
-    }
-  };
-
   const openNewJobForm = () => {
     setEditingService(null);
     setJobTitle('');
@@ -605,17 +563,12 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     }
   };
 
-  // Unauthenticated Gate: ONLY Admin can see Diwaanka & Job Management
+  // Unauthenticated Gate: ONLY Authorized Admin Gmail can see Diwaanka & Job Management
   if (!isAdminAuthenticated) {
     return (
       <div className="bg-surface min-h-[calc(100vh-120px)] py-8 px-4 sm:px-5 flex items-center justify-center">
         <div className="max-w-md w-full bg-surface-container-lowest border border-outline-variant rounded-2xl p-5 sm:p-6 flex flex-col gap-5">
-          <div className="flex flex-col gap-2">
-            <img
-              src="/assets/aistudio/IMG-20261214-WA0011_6f823622.jpg"
-              alt="Online business logo"
-              className="h-14 w-auto self-start rounded-lg bg-black object-contain border border-outline-variant mb-1"
-            />
+          <div className="flex flex-col gap-1.5">
             <span className="text-xs font-semibold text-primary">
               Qaybta Maamulka oo keliya
             </span>
@@ -623,98 +576,32 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
               Gal Diwaanka &amp; Maamulka
             </h1>
             <p className="text-sm text-on-surface-variant leading-relaxed">
-              Qaybtan waxaa geli kara oo keliya maamulaha isagoo adeegsanaya Gmail-ka maamulka ama ADMIN Password.
+              Qaybtan waxaa geli kara oo keliya maamulaha isagoo adeegsanaya Gmail-ka maamulka.
             </p>
           </div>
 
-          {/* Method 1: Single Authorized Gmail */}
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-3">
             <button
               type="button"
               disabled={authLoading}
               onClick={() => void loginWithAdminGmail()}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-md bg-surface-container-low border border-outline-variant text-sm font-semibold text-on-surface hover:border-primary hover:text-primary disabled:opacity-60 transition-colors min-h-[44px]"
+              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-3 rounded-md bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container disabled:opacity-60 transition-colors min-h-[44px]"
             >
-              <Mail className="w-4 h-4 text-primary" aria-hidden="true" />
-              <span>Ku gal Gmail-ka Maamulka</span>
-            </button>
-          </div>
-
-          <div className="relative flex items-center py-1">
-            <div className="flex-1 border-t border-outline-variant" />
-            <span className="px-3 text-xs font-medium text-on-surface-variant">
-              ama isticmaal ADMIN Password
-            </span>
-            <div className="flex-1 border-t border-outline-variant" />
-          </div>
-
-          {/* Method 2: ADMIN Password (or First-Run Claim) */}
-          <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-4">
-            {needsFirstRunClaim && (
-              <div className="p-3 rounded-lg bg-secondary-container text-on-secondary-container text-xs leading-relaxed">
-                Marka ugu horreysa: Deji ADMIN Password cusub si aad ugu gasho Diwaanka iyo maamulka shaqooyinka.
-              </div>
-            )}
-
-            <label className="flex flex-col gap-1.5">
-              <span className="text-sm font-semibold text-on-surface">
-                {needsFirstRunClaim ? 'Samee ADMIN Password' : 'ADMIN Password'}
+              <Mail className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {authLoading ? 'Waa la hubinayaa...' : 'Ku gal Gmail-ka Maamulka'}
               </span>
-              <div className="relative flex items-center">
-                <KeyRound
-                  className="w-4 h-4 text-on-surface-variant absolute left-3.5 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={needsFirstRunClaim ? 6 : 1}
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  placeholder="Geli password-ka maamulka..."
-                  className="w-full pl-10 pr-4 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
-                />
-              </div>
-            </label>
+            </button>
 
-            {needsFirstRunClaim && (
-              <label className="flex flex-col gap-1.5">
-                <span className="text-sm font-semibold text-on-surface">
-                  Ku celi ADMIN Password
-                </span>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPasswordInput}
-                  onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                  placeholder="Hubi password-ka..."
-                  className="w-full px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary min-h-[44px]"
-                />
-              </label>
-            )}
-
-            {(localAuthError || authError) && (
+            {authError && (
               <p
                 role="alert"
-                className="p-3 rounded-md bg-error-container text-on-error-container text-xs font-medium"
+                className="p-3 rounded-md bg-error-container text-on-error-container text-xs font-medium leading-relaxed"
               >
-                {localAuthError || authError}
+                {authError}
               </p>
             )}
-
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="w-full inline-flex items-center justify-center px-5 py-3 rounded-md bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container disabled:opacity-60 transition-colors min-h-[44px]"
-            >
-              {authLoading
-                ? 'Waa la hubinayaa...'
-                : needsFirstRunClaim
-                  ? 'Kaydi oo gal Maamulka'
-                  : 'Ku gal ADMIN Password'}
-            </button>
-          </form>
+          </div>
         </div>
       </div>
     );
@@ -725,23 +612,16 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
       <div className="max-w-6xl mx-auto px-4 sm:px-5 flex flex-col gap-5">
         {/* Admin Top Header */}
         <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <img
-              src="/assets/aistudio/IMG-20261214-WA0011_6f823622.jpg"
-              alt="Online business logo"
-              className="h-11 w-auto rounded-lg bg-black object-contain shrink-0 border border-outline-variant"
-            />
-            <div className="flex flex-col gap-0.5">
-              <h1 className="font-headline text-xl sm:text-2xl font-bold text-on-surface">
-                Maamulka — Diwaanka &amp; Shaqooyinka
-              </h1>
-              <p className="text-xs sm:text-sm text-on-surface-variant">
-                Waxaad ku jirtaa:{' '}
-                <span className="font-semibold text-primary">
-                  {adminAuthMethod === 'google' ? 'Gmail-ka Maamulka' : 'ADMIN Password'}
-                </span>
-              </p>
-            </div>
+          <div className="flex flex-col gap-1">
+            <h1 className="font-headline text-2xl font-bold text-on-surface">
+              Maamulka — Diwaanka &amp; Shaqooyinka
+            </h1>
+            <p className="text-xs sm:text-sm text-on-surface-variant">
+              Waxaad ku jirtaa:{' '}
+              <span className="font-semibold text-primary">
+                Gmail-ka Maamulka
+              </span>
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
