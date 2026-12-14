@@ -13,20 +13,13 @@ export function Footer({ onNavigate }: FooterProps) {
   return (
     <footer className="bg-surface-container-lowest border-t border-outline-variant py-6">
       <div className="max-w-6xl mx-auto px-4 sm:px-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <img
-            src="/assets/aistudio/IMG-20261214-WA0011_6f823622.jpg"
-            alt="Online business logo"
-            className="h-12 w-auto rounded-lg bg-black object-contain shrink-0 border border-outline-variant"
-          />
-          <div className="flex flex-col gap-0.5">
-            <span className="font-headline text-base font-bold text-on-surface">
-              Online business
-            </span>
-            <p className="text-xs sm:text-sm text-on-surface-variant">
-              Madasha casriga ah ee dalabka shaqooyinka maamulka, ganacsiga, iyo suuqgeynta.
-            </p>
-          </div>
+        <div className="flex flex-col gap-0.5">
+          <span className="font-headline text-base font-bold text-on-surface">
+            Online business
+          </span>
+          <p className="text-xs sm:text-sm text-on-surface-variant">
+            Madasha casriga ah ee dalabka shaqooyinka maamulka, ganacsiga, iyo suuqgeynta.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-5">
