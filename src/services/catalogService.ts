@@ -1,3 +1,4 @@
+import { readJsonSafe } from '../lib/http';
 import { ServiceCategory, ServicePackage } from '../types/order';
 
 export const SERVICE_PACKAGES: ServicePackage[] = [
@@ -145,15 +146,202 @@ export interface ServiceMutationPayload {
   deliverables: string[];
 }
 
+const FIRESTORE_REST_BASE =
+  'https://firestore.googleapis.com/v1/projects/online-business-ec249/databases/(default)/documents';
+
+type FsVal =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { doubleValue: number }
+  | { booleanValue: boolean }
+  | { arrayValue: { values?: FsVal[] } };
+
+function readFsValue(val: FsVal | undefined): unknown {
+  if (!val) return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('arrayValue' in val) {
+    return (val.arrayValue.values || []).map((v) => readFsValue(v));
+  }
+  return undefined;
+}
+
+function readFsFields(fields: Record<string, FsVal> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields) return out;
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = readFsValue(v);
+  }
+  return out;
+}
+
+async function fetchServicesFromFirestoreRest(): Promise<ServicePackage[] | null> {
+  try {
+    const res = await fetch(`${FIRESTORE_REST_BASE}/services?pageSize=100`);
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      documents?: Array<{ name: string; fields?: Record<string, FsVal> }>;
+    };
+    const docs = (json.documents || []).map((doc) => ({
+      id: doc.name.split('/').pop() || '',
+      data: readFsFields(doc.fields),
+    }));
+    if (docs.length === 0) return null;
+
+    docs.sort((a, b) => {
+      const sa = typeof a.data.sortOrder === 'number' ? a.data.sortOrder : 9999;
+      const sb = typeof b.data.sortOrder === 'number' ? b.data.sortOrder : 9999;
+      if (sa !== sb) return sa - sb;
+      return (Number(b.data.updatedAtMs) || 0) - (Number(a.data.updatedAtMs) || 0);
+    });
+
+    const categoryLabels: Record<ServiceCategory, string> = {
+      maamul: 'Maamulka kooxda',
+      ganacsi: 'Ganacsiga',
+      suuqgeyn: 'Suuqgeynta',
+    };
+
+    const parsed: ServicePackage[] = [];
+    for (const d of docs) {
+      const title = typeof d.data.title === 'string' ? d.data.title : '';
+      if (!d.id || !title) continue;
+      const category = (
+        ['maamul', 'ganacsi', 'suuqgeyn'].includes(String(d.data.category))
+          ? d.data.category
+          : 'maamul'
+      ) as ServiceCategory;
+      parsed.push({
+        id: d.id,
+        title,
+        subtitle: typeof d.data.subtitle === 'string' ? d.data.subtitle : '',
+        description: typeof d.data.description === 'string' ? d.data.description : '',
+        category,
+        categoryLabel:
+          typeof d.data.categoryLabel === 'string'
+            ? d.data.categoryLabel
+            : categoryLabels[category],
+        price: Number(d.data.price) || 0,
+        durationDays:
+          typeof d.data.durationDays === 'string' ? d.data.durationDays : '3 maalmood',
+        expertName:
+          typeof d.data.expertName === 'string' ? d.data.expertName : 'Online business',
+        expertRating:
+          typeof d.data.expertRating === 'string' ? d.data.expertRating : '5.0/5',
+        ...(typeof d.data.imageUrl === 'string' && d.data.imageUrl
+          ? { imageUrl: d.data.imageUrl }
+          : {}),
+        ...(typeof d.data.imageAlt === 'string' && d.data.imageAlt
+          ? { imageAlt: d.data.imageAlt }
+          : {}),
+        deliverables: Array.isArray(d.data.deliverables)
+          ? d.data.deliverables.filter((x): x is string => typeof x === 'string')
+          : [],
+      });
+    }
+    if (parsed.length === 0) return null;
+
+    const resolved = await Promise.all(
+      parsed.map(async (svc) => {
+        if (svc.imageUrl?.startsWith('/api/job-images/')) {
+          const dataUrl = await resolveJobImageFallbackUrl(svc.imageUrl);
+          if (dataUrl) {
+            return { ...svc, imageUrl: dataUrl };
+          }
+        }
+        return svc;
+      }),
+    );
+    return resolved;
+  } catch {
+    return null;
+  }
+}
+
+const jobImageFallbackCache = new Map<string, Promise<string | null>>();
+
+export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | null> {
+  if (!imageUrl.startsWith('/api/job-images/')) {
+    return Promise.resolve(null);
+  }
+  const imageId = imageUrl.slice('/api/job-images/'.length).trim();
+  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(imageId)) {
+    return Promise.resolve(null);
+  }
+
+  const existing = jobImageFallbackCache.get(imageId);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      const metaRes = await fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}`);
+      if (!metaRes.ok) return null;
+      const metaDoc = (await metaRes.json()) as { fields?: Record<string, FsVal> };
+      const meta = readFsFields(metaDoc.fields);
+      const mimeType = typeof meta.mimeType === 'string' ? meta.mimeType : '';
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+        return null;
+      }
+
+      const totalChunks = Number(meta.totalChunks) || 1;
+      let base64 = '';
+      if (totalChunks === 1 && typeof meta.data === 'string') {
+        base64 = meta.data;
+      } else if (totalChunks > 1 && totalChunks <= 20) {
+        const chunkPromises = Array.from({ length: totalChunks }, (_, i) =>
+          fetch(`${FIRESTORE_REST_BASE}/job_images/${imageId}_c${i}`)
+            .then((r) => (r.ok ? (r.json() as Promise<{ fields?: Record<string, FsVal> }>) : null))
+            .catch(() => null),
+        );
+        const chunkDocs = await Promise.all(chunkPromises);
+        for (const chunkDoc of chunkDocs) {
+          const chunkData = chunkDoc ? readFsFields(chunkDoc.fields).data : undefined;
+          if (typeof chunkData !== 'string') return null;
+          base64 += chunkData;
+        }
+      } else {
+        return null;
+      }
+
+      if (!/^[A-Za-z0-9+/=]+$/.test(base64)) {
+        jobImageFallbackCache.delete(imageId);
+        return null;
+      }
+      return `data:${mimeType};base64,${base64}`;
+    } catch {
+      jobImageFallbackCache.delete(imageId);
+      return null;
+    }
+  })();
+
+  const guardedTask = task.then((result) => {
+    if (!result) {
+      jobImageFallbackCache.delete(imageId);
+    }
+    return result;
+  });
+
+  jobImageFallbackCache.set(imageId, guardedTask);
+  return guardedTask;
+}
+
 export async function fetchServices(): Promise<ServicePackage[]> {
   try {
     const res = await fetch('/api/services');
-    if (!res.ok) return SERVICE_PACKAGES;
-    const data = await res.json();
-    return Array.isArray(data.services) ? (data.services as ServicePackage[]) : SERVICE_PACKAGES;
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (Array.isArray(data.services) && data.services.length > 0) {
+        return data.services as ServicePackage[];
+      }
+    }
   } catch {
-    return SERVICE_PACKAGES;
+    // Fall through to direct Firestore REST read (static hosts like Netlify)
   }
+
+  const fsServices = await fetchServicesFromFirestoreRest();
+  return fsServices ?? SERVICE_PACKAGES;
 }
 
 export async function uploadJobImage(
@@ -168,8 +356,11 @@ export async function uploadJobImage(
     },
     body: JSON.stringify({ dataUrl }),
   });
-  const data = await res.json();
-  if (!res.ok) {
+  const data = await readJsonSafe<{ imageUrl?: string; error?: string }>(
+    res,
+    'Sawirka lama soo gelin karin xilligan.',
+  );
+  if (!res.ok || !data.imageUrl) {
     throw new Error(data.error || 'Sawirka lama soo gelin karin.');
   }
   return String(data.imageUrl);
@@ -187,11 +378,14 @@ export async function createServiceItem(
     },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) {
+  const data = await readJsonSafe<{ service?: ServicePackage; error?: string }>(
+    res,
+    'Shaqada lama kaydin karin xilligan.',
+  );
+  if (!res.ok || !data.service) {
     throw new Error(data.error || 'Shaqada lama kaydin karin.');
   }
-  return data.service as ServicePackage;
+  return data.service;
 }
 
 export async function updateServiceItem(
@@ -207,11 +401,14 @@ export async function updateServiceItem(
     },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) {
+  const data = await readJsonSafe<{ service?: ServicePackage; error?: string }>(
+    res,
+    'Shaqada lama cusboonaysiin karin xilligan.',
+  );
+  if (!res.ok || !data.service) {
     throw new Error(data.error || 'Shaqada lama cusboonaysiin karin.');
   }
-  return data.service as ServicePackage;
+  return data.service;
 }
 
 export async function deleteServiceItem(
@@ -224,7 +421,10 @@ export async function deleteServiceItem(
       Authorization: `Bearer ${adminToken}`,
     },
   });
-  const data = await res.json();
+  const data = await readJsonSafe<{ ok?: boolean; error?: string }>(
+    res,
+    'Shaqada lama tirtiri karin xilligan.',
+  );
   if (!res.ok) {
     throw new Error(data.error || 'Shaqada lama tirtiri karin.');
   }

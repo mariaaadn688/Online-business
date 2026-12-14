@@ -13,6 +13,7 @@ import {
   User,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
+import { readJsonSafe } from '../lib/http';
 
 export interface AdminAuthStatus {
   envConfigured: boolean;
@@ -58,7 +59,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshAdminStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/auth-status');
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         const data = (await res.json()) as AdminAuthStatus;
         setAdminStatus(data);
       }
@@ -81,10 +83,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ idToken }),
             });
-            if (res.ok) {
-              const data = await res.json();
-              setAdminToken(data.token);
-              setAdminAuthMethod('google');
+            const contentType = res.headers.get('content-type') || '';
+            if (res.ok && contentType.includes('application/json')) {
+              const data = (await res.json()) as { token?: string };
+              if (data.token) {
+                setAdminToken(data.token);
+                setAdminAuthMethod('google');
+              }
             }
           } catch {
             // Silent check only on restore
@@ -105,8 +110,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; error?: string }>(
+        res,
+        'Password-ka lama dejin karin. Hubi in server-ku shaqaynayo.',
+      );
+      if (!res.ok || !data.token) {
         setAuthError(data.error || 'Password-ka lama dejin karin.');
         return false;
       }
@@ -114,8 +122,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAdminAuthMethod('password');
       await refreshAdminStatus();
       return true;
-    } catch {
-      setAuthError('Xiriirka server-ka ayaa go’ay.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Xiriirka server-ka ayaa go’ay.',
+      );
       return false;
     } finally {
       setAuthLoading(false);
@@ -131,16 +141,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; error?: string }>(
+        res,
+        'Gelitaanka maamulka wuxuu u baahan yahay server shaqaynaya.',
+      );
+      if (!res.ok || !data.token) {
         setAuthError(data.error || 'Password-ku wuu khaldan yahay.');
         return false;
       }
       setAdminToken(data.token);
       setAdminAuthMethod('password');
       return true;
-    } catch {
-      setAuthError('Xiriirka server-ka ayaa go’ay.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Xiriirka server-ka ayaa go’ay.',
+      );
       return false;
     } finally {
       setAuthLoading(false);
@@ -159,8 +174,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await readJsonSafe<{ token?: string; error?: string }>(
+        res,
+        'Server-ka xaqiijinta lama gaari karin goobtan.',
+      );
+      if (!res.ok || !data.token) {
         await signOut(auth);
         setAuthError(
           data.error || 'Qaybtan waa maamulka bis. Gmail-kan looma oggola inuu galo.',

@@ -19,9 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { readJsonSafe } from '../lib/http';
 import {
   createServiceItem,
   deleteServiceItem,
+  resolveJobImageFallbackUrl,
   ServiceMutationPayload,
   updateServiceItem,
   uploadJobImage,
@@ -201,6 +203,64 @@ async function compressImageFileToDataUrl(file: File): Promise<string> {
   });
 }
 
+function AdminServiceThumb({
+  imageUrl,
+  alt,
+  emptyLabel,
+  containerClass,
+  imgClass,
+}: {
+  imageUrl: string;
+  alt: string;
+  emptyLabel?: string;
+  containerClass: string;
+  imgClass: string;
+}) {
+  const [src, setSrc] = useState(imageUrl);
+  const [failed, setFailed] = useState(false);
+  const [triedFallback, setTriedFallback] = useState(false);
+
+  useEffect(() => {
+    setSrc(imageUrl);
+    setFailed(false);
+    setTriedFallback(false);
+  }, [imageUrl]);
+
+  if (failed || !src) {
+    if (!emptyLabel) return null;
+    return (
+      <div className="w-full py-10 bg-surface-container-low border-b border-outline-variant flex items-center justify-center text-xs text-on-surface-variant">
+        {emptyLabel}
+      </div>
+    );
+  }
+
+  return (
+    <div className={containerClass}>
+      <img
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        onError={() => {
+          if (!triedFallback && src.startsWith('/api/job-images/')) {
+            setTriedFallback(true);
+            void resolveJobImageFallbackUrl(src).then((fallbackDataUrl) => {
+              if (fallbackDataUrl) {
+                setSrc(fallbackDataUrl);
+              } else {
+                setFailed(true);
+              }
+            });
+            return;
+          }
+          setFailed(true);
+        }}
+        className={imgClass}
+      />
+    </div>
+  );
+}
+
 export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
   const {
     adminToken,
@@ -277,7 +337,8 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
       const res = await fetch('/api/telegram/status', {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      if (res.ok) {
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
         const data = (await res.json()) as TelegramStatusInfo;
         setTelegramStatus(data);
       }
@@ -306,7 +367,10 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ botUsername?: string; error?: string }>(
+        res,
+        'Tijaabada Telegram way fashilantay.',
+      );
       if (!res.ok) {
         setTelegramError(data.error || 'Tijaabada Telegram way fashilantay.');
       } else {
@@ -314,8 +378,10 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
           `Xiriirka ${data.botUsername || 'Bot'} wuu guuleystay. Fariin tijaabo ah ayaa laguugu soo diray Telegram.`,
         );
       }
-    } catch {
-      setTelegramError('Xiriirka server-ka waa la gaari waayey.');
+    } catch (err) {
+      setTelegramError(
+        err instanceof Error ? err.message : 'Xiriirka server-ka waa la gaari waayey.',
+      );
     } finally {
       setTelegramBusy(false);
     }
@@ -331,7 +397,10 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      const data = await res.json();
+      const data = await readJsonSafe<{ ok?: boolean; error?: string }>(
+        res,
+        'Webhook-ka lama dejin karin.',
+      );
       if (!res.ok) {
         setTelegramError(data.error || 'Webhook-ka lama dejin karin.');
       } else {
@@ -339,8 +408,10 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
           'Webhook-ka Telegram si ammaan ah ayaa loo xiray (iska hor imaansho 409 ma dhici doono).',
         );
       }
-    } catch {
-      setTelegramError('Xiriirka server-ka waa la gaari waayey.');
+    } catch (err) {
+      setTelegramError(
+        err instanceof Error ? err.message : 'Xiriirka server-ka waa la gaari waayey.',
+      );
     } finally {
       setTelegramBusy(false);
     }
@@ -426,6 +497,7 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
 
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !adminToken) return;
     setJobFormError(null);
 
@@ -1118,13 +1190,12 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
                 {/* Image Upload */}
                 <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 rounded-xl bg-surface border border-outline-variant">
                   {jobImageUrl ? (
-                    <div className="max-w-[200px] w-full sm:w-auto rounded-lg bg-surface-container-low border border-outline-variant overflow-hidden shrink-0">
-                      <img
-                        src={jobImageUrl}
-                        alt={jobTitle || 'Sawirka shaqada'}
-                        className="w-full sm:w-auto sm:max-h-40 h-auto block"
-                      />
-                    </div>
+                    <AdminServiceThumb
+                      imageUrl={jobImageUrl}
+                      alt={jobTitle || 'Sawirka shaqada'}
+                      containerClass="max-w-[200px] w-full sm:w-auto rounded-lg bg-surface-container-low border border-outline-variant overflow-hidden shrink-0"
+                      imgClass="w-full sm:w-auto sm:max-h-40 h-auto block"
+                    />
                   ) : (
                     <div className="w-36 h-28 rounded-lg bg-surface-container-low border border-dashed border-outline-variant flex items-center justify-center text-on-surface-variant shrink-0">
                       <ImagePlus className="w-6 h-6" aria-hidden="true" />
@@ -1308,13 +1379,13 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
                 >
                   <div className="flex flex-col">
                     {svc.imageUrl ? (
-                      <div className="w-full bg-surface-container-low border-b border-outline-variant overflow-hidden">
-                        <img
-                          src={svc.imageUrl}
-                          alt={svc.title}
-                          className="w-full h-auto block"
-                        />
-                      </div>
+                      <AdminServiceThumb
+                        imageUrl={svc.imageUrl}
+                        alt={svc.title}
+                        emptyLabel="Sawir la’aan"
+                        containerClass="w-full bg-surface-container-low border-b border-outline-variant overflow-hidden"
+                        imgClass="w-full h-auto block"
+                      />
                     ) : (
                       <div className="w-full py-10 bg-surface-container-low border-b border-outline-variant flex items-center justify-center text-xs text-on-surface-variant">
                         Sawir la’aan

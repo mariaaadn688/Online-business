@@ -92,7 +92,8 @@ export async function checkFirestoreAvailable(): Promise<boolean> {
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
-      if (!res.ok) return false;
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) return false;
       const body = (await res.json()) as { firestoreAvailable?: boolean };
       return Boolean(body.firestoreAvailable);
     } catch {

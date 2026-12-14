@@ -15,9 +15,18 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    let readable = error.message || 'Khalad lama filaan ah ayaa dhacay.';
+    try {
+      const parsed = JSON.parse(readable) as { error?: unknown };
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        readable = parsed.error;
+      }
+    } catch {
+      // Plain error message
+    }
     return {
       hasError: true,
-      errorMessage: error.message || 'Khalad lama filaan ah ayaa dhacay.',
+      errorMessage: readable,
     };
   }
 

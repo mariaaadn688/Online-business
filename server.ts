@@ -1517,6 +1517,10 @@ async function startServer(): Promise<void> {
   // Admin ONLY: update order status in Diwaanka
   app.patch('/api/orders/:id', requireAdmin, async (req: Request, res: Response) => {
     const orderId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{2,128}$/.test(orderId)) {
+      res.status(400).json({ error: 'Aqoonsiga dalabka ma saxna.' });
+      return;
+    }
     const status = req.body?.status as OrderStatus;
     if (!['cusub', 'socda', 'dib_u_eegis', 'dhammaaday'].includes(status)) {
       res.status(400).json({ error: 'Xaaladda dalabka ma saxna.' });
@@ -1545,6 +1549,10 @@ async function startServer(): Promise<void> {
   // Admin ONLY: delete order from Diwaanka
   app.delete('/api/orders/:id', requireAdmin, async (req: Request, res: Response) => {
     const orderId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{2,128}$/.test(orderId)) {
+      res.status(400).json({ error: 'Aqoonsiga dalabka ma saxna.' });
+      return;
+    }
     const orders = await loadPersistentOrders();
     const next = orders.filter((o) => o.id !== orderId);
     if (next.length === orders.length) {
@@ -1751,6 +1759,18 @@ async function startServer(): Promise<void> {
     }
 
     res.json({ ok: true });
+  });
+
+  app.use('/api', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Xogta JSON ma saxna.' });
+      return;
+    }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({ error: 'Cabirka xogta ama sawirku aad buu u weyn yahay.' });
+      return;
+    }
+    next(err);
   });
 
   app.use('/api', (_req: Request, res: Response) => {

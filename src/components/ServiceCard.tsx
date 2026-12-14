@@ -8,6 +8,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
+import { resolveJobImageFallbackUrl } from '../services/catalogService';
 import { ServicePackage } from '../types/order';
 
 interface ServiceCardProps {
@@ -36,22 +37,42 @@ function getCategoryIcon(serviceId: string) {
 
 export function ServiceCard({ service, onSelect }: ServiceCardProps) {
   const [imgError, setImgError] = useState(false);
+  const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(service.imageUrl);
+  const [triedFallback, setTriedFallback] = useState(false);
   const Icon = getCategoryIcon(service.id);
 
   useEffect(() => {
     setImgError(false);
+    setTriedFallback(false);
+    setResolvedSrc(service.imageUrl);
   }, [service.imageUrl]);
+
+  const handleImageError = () => {
+    if (!triedFallback && resolvedSrc?.startsWith('/api/job-images/')) {
+      setTriedFallback(true);
+      void resolveJobImageFallbackUrl(resolvedSrc).then((fallbackDataUrl) => {
+        if (fallbackDataUrl) {
+          setResolvedSrc(fallbackDataUrl);
+          setImgError(false);
+        } else {
+          setImgError(true);
+        }
+      });
+      return;
+    }
+    setImgError(true);
+  };
 
   return (
     <article className="h-full bg-surface-container-lowest border border-outline-variant rounded-xl overflow-hidden flex flex-col justify-between transition-colors hover:border-primary/60">
       <div className="flex flex-col">
-        {service.imageUrl && !imgError ? (
+        {resolvedSrc && !imgError ? (
           <div className="w-full bg-surface-container-low border-b border-outline-variant overflow-hidden">
             <img
-              src={service.imageUrl}
+              src={resolvedSrc}
               alt={service.imageAlt || service.title}
               referrerPolicy="no-referrer"
-              onError={() => setImgError(true)}
+              onError={handleImageError}
               className="w-full h-auto block"
             />
           </div>
