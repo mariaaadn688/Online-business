@@ -419,7 +419,7 @@ async function verifyFirebaseIdToken(
     !ALLOWED_FIREBASE_PROJECT_IDS.has(payload.aud) ||
     payload.iss !== `https://securetoken.google.com/${payload.aud}` ||
     !payload.exp ||
-    payload.exp <= nowSec ||
+    payload.exp <= nowSec - 120 ||
     !payload.sub
   ) {
     throw new Error('Token claims verification failed');
@@ -1231,7 +1231,8 @@ async function syncToPrimaryFirestore(idToken: string): Promise<void> {
           }
         }
       }
-    } catch {
+    } catch (err) {
+      console.error('Primary Firestore sync error:', err instanceof Error ? err.message : err);
       primaryMigrationPromise = null;
     }
   })();
@@ -1459,7 +1460,8 @@ async function startServer(): Promise<void> {
       const token = createAdminSession(verified.email, idToken);
       void syncToPrimaryFirestore(idToken);
       res.json({ token, authMethod: 'google' });
-    } catch {
+    } catch (err) {
+      console.error('[admin/google-login]', err instanceof Error ? err.message : err);
       res.status(401).json({ error: 'Xaqiijinta Google way fashilantay.' });
     }
   });

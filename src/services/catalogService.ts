@@ -29,7 +29,9 @@ export const SERVICE_PACKAGES: ServicePackage[] = [
     price: 280,
     durationDays: '3 maalmood',
     expertName: 'Axmed Cabdullaahi',
-    expertRating: '4.9/5',
+    expertRating: '5.0/5',
+    imageUrl: '/src/assets/images/job_3493bcd6-6315-4f38-ab72-1ec2d68d9b38.jpg',
+    imageAlt: 'Maamulka Kooxda & Hawlaha',
     deliverables: [
       'Jadwalka hawlaha toddobaadlaha ah',
       'Dejinta KPIs-ka shaqaalaha',
@@ -87,7 +89,9 @@ export const SERVICE_PACKAGES: ServicePackage[] = [
     price: 240,
     durationDays: '3 maalmood',
     expertName: 'Fartuun Xasan',
-    expertRating: '4.9/5',
+    expertRating: '5.0/5',
+    imageUrl: '/src/assets/images/job_07c460e6-009d-40b7-b5e4-2fe1dacd553c.jpg',
+    imageAlt: 'Xisaabaadka & Miisaaniyadda',
     deliverables: [
       'Nidaamka diiwaanka dakhliga & kharashka',
       'Warbixin maaliyadeed oo bille ah',
@@ -105,7 +109,9 @@ export const SERVICE_PACKAGES: ServicePackage[] = [
     price: 390,
     durationDays: '5 maalmood',
     expertName: 'Sharmaarke Nuur',
-    expertRating: '4.8/5',
+    expertRating: '5.0/5',
+    imageUrl: '/src/assets/images/job_1b415b1c-9240-4de3-a2d2-c94a6ce7a6e9.jpg',
+    imageAlt: 'Dhisidda Summada & Fariinta',
     deliverables: [
       'Hagaha midabada iyo summada',
       'Fariinta kooban ee ganacsiga',
@@ -123,7 +129,9 @@ export const SERVICE_PACKAGES: ServicePackage[] = [
     price: 210,
     durationDays: '2 maalmood',
     expertName: 'Samsam Faarax',
-    expertRating: '4.9/5',
+    expertRating: '5.0/5',
+    imageUrl: '/src/assets/images/job_5a2531a2-443a-4296-8f67-e253d15261c5.jpg',
+    imageAlt: 'Taageerada Macaamiisha & CRM',
     deliverables: [
       'Habraaca jawaab-celinta WhatsApp & Telefoon',
       'Diiwaanka dabagalka macaamiisha',
@@ -171,10 +179,22 @@ const CATEGORY_LABELS: Record<ServiceCategory, string> = {
   suuqgeyn: 'Suuqgeynta',
 };
 
+const BUNDLED_JOB_IMAGE_FALLBACKS: Record<string, string> = {
+  'job_3493bcd6-6315-4f38-ab72-1ec2d68d9b38':
+    '/src/assets/images/job_3493bcd6-6315-4f38-ab72-1ec2d68d9b38.jpg',
+  'job_07c460e6-009d-40b7-b5e4-2fe1dacd553c':
+    '/src/assets/images/job_07c460e6-009d-40b7-b5e4-2fe1dacd553c.jpg',
+  'job_1b415b1c-9240-4de3-a2d2-c94a6ce7a6e9':
+    '/src/assets/images/job_1b415b1c-9240-4de3-a2d2-c94a6ce7a6e9.jpg',
+  'job_5a2531a2-443a-4296-8f67-e253d15261c5':
+    '/src/assets/images/job_5a2531a2-443a-4296-8f67-e253d15261c5.jpg',
+};
+
 type FsVal =
   | { stringValue: string }
   | { integerValue: string }
-  | { doubleValue: number };
+  | { doubleValue: number }
+  | { arrayValue: { values?: FsVal[] } };
 
 function readLegacyFsString(val: FsVal | undefined): string {
   return val && 'stringValue' in val ? val.stringValue : '';
@@ -185,6 +205,13 @@ function readLegacyFsNum(val: FsVal | undefined): number {
   if ('integerValue' in val) return Number(val.integerValue) || 0;
   if ('doubleValue' in val) return Number(val.doubleValue) || 0;
   return 0;
+}
+
+function readLegacyFsStringArray(val: FsVal | undefined): string[] {
+  if (!val || !('arrayValue' in val)) return [];
+  return (val.arrayValue.values || [])
+    .map((item) => readLegacyFsString(item))
+    .filter((item) => item.length > 0);
 }
 
 const jobImageFallbackCache = new Map<string, Promise<string | null>>();
@@ -233,45 +260,50 @@ export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | n
           }
         }
       }
+    } catch {
+      // Fall through to legacy read-only or bundled fallback
+    }
 
+    try {
       // 2) Read-only fallback for unmigrated images on static hosts
       const metaRes = await fetch(`${LEGACY_READONLY_REST_BASE}/job_images/${imageId}`);
-      if (!metaRes.ok) return null;
-      const metaDoc = (await metaRes.json()) as { fields?: Record<string, FsVal> };
-      const fields = metaDoc.fields || {};
-      const mimeType = readLegacyFsString(fields.mimeType);
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
-        return null;
-      }
+      if (metaRes.ok) {
+        const metaDoc = (await metaRes.json()) as { fields?: Record<string, FsVal> };
+        const fields = metaDoc.fields || {};
+        const mimeType = readLegacyFsString(fields.mimeType);
+        if (['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+          const totalChunks = readLegacyFsNum(fields.totalChunks) || 1;
+          let base64 = '';
+          if (totalChunks === 1) {
+            base64 = readLegacyFsString(fields.data);
+          } else if (totalChunks > 1 && totalChunks <= 20) {
+            const chunkDocs = await Promise.all(
+              Array.from({ length: totalChunks }, (_, i) =>
+                fetch(`${LEGACY_READONLY_REST_BASE}/job_images/${imageId}_c${i}`)
+                  .then((r) => (r.ok ? (r.json() as Promise<{ fields?: Record<string, FsVal> }>) : null))
+                  .catch(() => null),
+              ),
+            );
+            for (const chunkDoc of chunkDocs) {
+              const chunkData = chunkDoc?.fields ? readLegacyFsString(chunkDoc.fields.data) : '';
+              if (!chunkData) {
+                base64 = '';
+                break;
+              }
+              base64 += chunkData;
+            }
+          }
 
-      const totalChunks = readLegacyFsNum(fields.totalChunks) || 1;
-      let base64 = '';
-      if (totalChunks === 1) {
-        base64 = readLegacyFsString(fields.data);
-      } else if (totalChunks > 1 && totalChunks <= 20) {
-        const chunkDocs = await Promise.all(
-          Array.from({ length: totalChunks }, (_, i) =>
-            fetch(`${LEGACY_READONLY_REST_BASE}/job_images/${imageId}_c${i}`)
-              .then((r) => (r.ok ? (r.json() as Promise<{ fields?: Record<string, FsVal> }>) : null))
-              .catch(() => null),
-          ),
-        );
-        for (const chunkDoc of chunkDocs) {
-          const chunkData = chunkDoc?.fields ? readLegacyFsString(chunkDoc.fields.data) : '';
-          if (!chunkData) return null;
-          base64 += chunkData;
+          if (base64 && /^[A-Za-z0-9+/=]+$/.test(base64)) {
+            return `data:${mimeType};base64,${base64}`;
+          }
         }
-      } else {
-        return null;
       }
-
-      if (!/^[A-Za-z0-9+/=]+$/.test(base64)) {
-        return null;
-      }
-      return `data:${mimeType};base64,${base64}`;
     } catch {
-      return null;
+      // Fall through to bundled asset fallback
     }
+
+    return BUNDLED_JOB_IMAGE_FALLBACKS[imageId] ?? null;
   })();
 
   const guardedTask = task.then((result) => {
@@ -285,10 +317,84 @@ export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | n
   return guardedTask;
 }
 
+async function resolveStaticServiceImages(list: ServicePackage[]): Promise<ServicePackage[]> {
+  return Promise.all(
+    list.map(async (svc) => {
+      if (svc.imageUrl?.startsWith('/api/job-images/')) {
+        const fallbackUrl = await resolveJobImageFallbackUrl(svc.imageUrl);
+        if (fallbackUrl) {
+          return { ...svc, imageUrl: fallbackUrl };
+        }
+      }
+      return svc;
+    }),
+  );
+}
+
+async function fetchServicesFromLegacyReadonly(): Promise<ServicePackage[] | null> {
+  try {
+    const res = await fetch(`${LEGACY_READONLY_REST_BASE}/services?pageSize=100`);
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      documents?: Array<{ name: string; fields?: Record<string, FsVal> }>;
+    };
+    const rawDocs = (json.documents || []).map((docItem) => {
+      const id = docItem.name.split('/').pop() || '';
+      const fields = docItem.fields || {};
+      return {
+        id,
+        sortOrder: readLegacyFsNum(fields.sortOrder) || 9999,
+        updatedAtMs: readLegacyFsNum(fields.updatedAtMs) || 0,
+        fields,
+      };
+    });
+
+    rawDocs.sort((a, b) => {
+      if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+      return b.updatedAtMs - a.updatedAtMs;
+    });
+
+    const parsed: ServicePackage[] = [];
+    for (const d of rawDocs) {
+      const title = readLegacyFsString(d.fields.title);
+      if (!d.id || !title) continue;
+      const rawCat = readLegacyFsString(d.fields.category);
+      const category = (
+        ['maamul', 'ganacsi', 'suuqgeyn'].includes(rawCat) ? rawCat : 'maamul'
+      ) as ServiceCategory;
+      const imageUrl = readLegacyFsString(d.fields.imageUrl);
+      const imageAlt = readLegacyFsString(d.fields.imageAlt);
+      parsed.push({
+        id: d.id,
+        title,
+        subtitle: readLegacyFsString(d.fields.subtitle),
+        description: readLegacyFsString(d.fields.description),
+        category,
+        categoryLabel:
+          readLegacyFsString(d.fields.categoryLabel) || CATEGORY_LABELS[category],
+        price: readLegacyFsNum(d.fields.price) || 0,
+        durationDays: readLegacyFsString(d.fields.durationDays) || '3 maalmood',
+        expertName: readLegacyFsString(d.fields.expertName) || 'Online business',
+        expertRating: readLegacyFsString(d.fields.expertRating) || '5.0/5',
+        ...(imageUrl ? { imageUrl } : {}),
+        ...(imageAlt ? { imageAlt } : {}),
+        deliverables: readLegacyFsStringArray(d.fields.deliverables),
+      });
+    }
+
+    if (parsed.length === 0) return null;
+    return resolveStaticServiceImages(parsed);
+  } catch {
+    return null;
+  }
+}
+
 async function fetchServicesFromPrimaryFirestore(): Promise<ServicePackage[] | null> {
   try {
     const snap = await getDocs(query(collection(db, 'services'), limit(100)));
-    if (snap.empty) return null;
+    if (snap.empty) {
+      return fetchServicesFromLegacyReadonly();
+    }
 
     const rawDocs = snap.docs.map((d) => ({
       id: d.id,
@@ -339,22 +445,13 @@ async function fetchServicesFromPrimaryFirestore(): Promise<ServicePackage[] | n
           : [],
       });
     }
-    if (parsed.length === 0) return null;
+    if (parsed.length === 0) {
+      return fetchServicesFromLegacyReadonly();
+    }
 
-    const resolved = await Promise.all(
-      parsed.map(async (svc) => {
-        if (svc.imageUrl?.startsWith('/api/job-images/')) {
-          const dataUrl = await resolveJobImageFallbackUrl(svc.imageUrl);
-          if (dataUrl) {
-            return { ...svc, imageUrl: dataUrl };
-          }
-        }
-        return svc;
-      }),
-    );
-    return resolved;
+    return resolveStaticServiceImages(parsed);
   } catch {
-    return null;
+    return fetchServicesFromLegacyReadonly();
   }
 }
 
@@ -490,13 +587,46 @@ export async function uploadJobImage(
     handleFirestoreError(err, OperationType.WRITE, `job_images/${imageId}`);
   }
 
+  jobImageFallbackCache.set(imageId, Promise.resolve(`data:${mimeType};base64,${base64}`));
   return `/api/job-images/${imageId}`;
+}
+
+function validateServiceMutationInput(payload: ServiceMutationPayload): void {
+  const title = payload.title.trim();
+  const subtitle = payload.subtitle.trim();
+  const description = payload.description.trim();
+  const durationDays = payload.durationDays.trim();
+  const expertName = payload.expertName.trim();
+  const price = Number(payload.price);
+
+  if (title.length < 2 || title.length > 120) {
+    throw new Error('Magaca shaqada waa inuu ahaadaa 2 ilaa 120 xaraf.');
+  }
+  if (subtitle.length < 2 || subtitle.length > 140) {
+    throw new Error('Cinwaanka kooban waa inuu ahaadaa 2 ilaa 140 xaraf.');
+  }
+  if (description.length < 5 || description.length > 1000) {
+    throw new Error('Faahfaahinta shaqada waa inay ahaataa 5 ilaa 1000 xaraf.');
+  }
+  if (!['maamul', 'ganacsi', 'suuqgeyn'].includes(payload.category)) {
+    throw new Error('Dooro qayb sax ah (maamul, ganacsi, ama suuqgeyn).');
+  }
+  if (!Number.isFinite(price) || price < 1 || price > 50000) {
+    throw new Error('Qiimaha waa inuu u dhexeeyaa $1 iyo $50,000.');
+  }
+  if (durationDays.length < 2 || durationDays.length > 32) {
+    throw new Error('Fadlan geli muddada shaqada (tusaale: 3 maalmood).');
+  }
+  if (expertName.length < 2 || expertName.length > 80) {
+    throw new Error('Fadlan geli magaca khabiirka.');
+  }
 }
 
 export async function createServiceItem(
   payload: ServiceMutationPayload,
   adminToken: string,
 ): Promise<ServicePackage> {
+  validateServiceMutationInput(payload);
   try {
     const res = await fetch('/api/services', {
       method: 'POST',
@@ -524,16 +654,16 @@ export async function createServiceItem(
 
   const created: ServicePackage = {
     id: sanitizeSlugId(payload.title),
-    title: payload.title,
-    subtitle: payload.subtitle,
-    description: payload.description,
+    title: payload.title.trim(),
+    subtitle: payload.subtitle.trim(),
+    description: payload.description.trim(),
     category: payload.category,
     categoryLabel: CATEGORY_LABELS[payload.category],
     price: Math.round(payload.price),
-    durationDays: payload.durationDays,
-    expertName: payload.expertName,
+    durationDays: payload.durationDays.trim(),
+    expertName: payload.expertName.trim(),
     expertRating: '5.0/5',
-    ...(payload.imageUrl ? { imageUrl: payload.imageUrl, imageAlt: payload.title } : {}),
+    ...(payload.imageUrl ? { imageUrl: payload.imageUrl.trim(), imageAlt: payload.title.trim() } : {}),
     deliverables:
       payload.deliverables.length > 0
         ? payload.deliverables
@@ -556,6 +686,7 @@ export async function updateServiceItem(
   payload: ServiceMutationPayload,
   adminToken: string,
 ): Promise<ServicePackage> {
+  validateServiceMutationInput(payload);
   try {
     const res = await fetch(`/api/services/${encodeURIComponent(id)}`, {
       method: 'PUT',
@@ -583,16 +714,16 @@ export async function updateServiceItem(
 
   const updated: ServicePackage = {
     id,
-    title: payload.title,
-    subtitle: payload.subtitle,
-    description: payload.description,
+    title: payload.title.trim(),
+    subtitle: payload.subtitle.trim(),
+    description: payload.description.trim(),
     category: payload.category,
     categoryLabel: CATEGORY_LABELS[payload.category],
     price: Math.round(payload.price),
-    durationDays: payload.durationDays,
-    expertName: payload.expertName,
+    durationDays: payload.durationDays.trim(),
+    expertName: payload.expertName.trim(),
     expertRating: '5.0/5',
-    ...(payload.imageUrl ? { imageUrl: payload.imageUrl, imageAlt: payload.title } : {}),
+    ...(payload.imageUrl ? { imageUrl: payload.imageUrl.trim(), imageAlt: payload.title.trim() } : {}),
     deliverables:
       payload.deliverables.length > 0
         ? payload.deliverables
