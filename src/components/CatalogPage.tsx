@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { CATEGORY_OPTIONS } from '../data/services';
+import { CATEGORY_OPTIONS } from '../services/catalogService';
 import { ServiceCategory, ServicePackage } from '../types/order';
 import { ServiceCard } from './ServiceCard';
 

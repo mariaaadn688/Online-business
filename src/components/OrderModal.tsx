@@ -7,7 +7,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { COMMON_LOCATIONS } from '../data/services';
+import { COMMON_LOCATIONS } from '../services/catalogService';
 import { useAuth } from '../context/AuthContext';
 import { createJobOrder, validateOrderInput } from '../services/orderService';
 import {

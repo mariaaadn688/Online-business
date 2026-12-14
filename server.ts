@@ -974,9 +974,95 @@ async function loadPersistentOrders(): Promise<JobOrder[]> {
     writeJsonAtomic(ORDERS_FILE, list);
     return list;
   } catch {
-    return readJsonFile<JobOrder[]>(ORDERS_FILE, []).sort(
+  return readJsonFile<JobOrder[]>(ORDERS_FILE, []).sort(
       (a, b) => b.createdAtMs - a.createdAtMs,
     );
+  }
+}
+
+const notifiedOrderIds = new Set<string>();
+const processedTelegramUpdateIds = new Set<number>();
+
+function rememberBounded<T>(set: Set<T>, item: T, maxSize: number): void {
+  if (set.size >= maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(item);
+}
+
+function escapeTelegramHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function getTelegramConfig(): {
+  botToken: string;
+  chatId: string;
+  webhookSecret: string;
+} {
+  const rawToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+  const botToken = /^\d+:[A-Za-z0-9_-]{20,}$/.test(rawToken) ? rawToken : '';
+  const rawChat = process.env.TELEGRAM_CHAT_ID?.trim() || '';
+  const chatId = /^-?\d{4,20}$/.test(rawChat) ? rawChat : '';
+  const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim() || '';
+  return { botToken, chatId, webhookSecret };
+}
+
+function verifySecretToken(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function callTelegramApi(
+  botToken: string,
+  method: 'getMe' | 'getWebhookInfo' | 'sendMessage' | 'setWebhook',
+  payload?: Record<string, unknown>,
+): Promise<{ ok: boolean; result?: Record<string, unknown>; description?: string }> {
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+    method: payload ? 'POST' : 'GET',
+    headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+    body: payload ? JSON.stringify(payload) : undefined,
+    signal: AbortSignal.timeout(5000),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    result?: Record<string, unknown>;
+    description?: string;
+  };
+}
+
+async function sendTelegramOrderAlert(order: JobOrder): Promise<void> {
+  if (notifiedOrderIds.has(order.id)) return;
+  const { botToken, chatId } = getTelegramConfig();
+  if (!botToken || !chatId) return;
+
+  rememberBounded(notifiedOrderIds, order.id, 500);
+
+  const lines = [
+    `<b>Dalab Cusub — ${escapeTelegramHtml(order.orderCode)}</b>`,
+    ``,
+    `<b>Shaqada:</b> ${escapeTelegramHtml(order.serviceName)}`,
+    `<b>Magaca:</b> ${escapeTelegramHtml(order.customerName)}`,
+    `<b>Goobta:</b> ${escapeTelegramHtml(order.location)}`,
+    `<b>Taleefanka:</b> ${escapeTelegramHtml(order.phone)}`,
+    `<b>WhatsApp:</b> ${escapeTelegramHtml(order.whatsapp)}`,
+    `<b>Faahfaahin:</b> ${escapeTelegramHtml(order.brief.slice(0, 500))}`,
+  ];
+
+  try {
+    await callTelegramApi(botToken, 'sendMessage', {
+      chat_id: chatId,
+      text: lines.join('\n'),
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    });
+  } catch {
+    // Non-blocking: customer order flow must never fail if Telegram is unreachable
   }
 }
 
@@ -1391,6 +1477,7 @@ async function startServer(): Promise<void> {
 
     const existingOrders = readJsonFile<JobOrder[]>(ORDERS_FILE, []);
     writeJsonAtomic(ORDERS_FILE, [order, ...existingOrders]);
+    void sendTelegramOrderAlert(order);
     res.status(201).json({ order });
   });
 
@@ -1439,6 +1526,203 @@ async function startServer(): Promise<void> {
     }
     await fsDeleteDoc(`orders/${orderId}`);
     writeJsonAtomic(ORDERS_FILE, next);
+    res.json({ ok: true });
+  });
+
+  // Admin ONLY: Telegram readiness & conflict protection status (no secrets exposed)
+  app.get('/api/telegram/status', requireAdmin, (_req: Request, res: Response) => {
+    const { botToken, chatId, webhookSecret } = getTelegramConfig();
+    const rawAppUrl = process.env.APP_URL?.trim() || '';
+    let appUrlHttps = false;
+    try {
+      if (rawAppUrl) {
+        appUrlHttps = new URL(rawAppUrl).protocol === 'https:';
+      }
+    } catch {
+      appUrlHttps = false;
+    }
+    res.json({
+      tokenConfigured: Boolean(botToken),
+      chatIdConfigured: Boolean(chatId),
+      webhookSecretConfigured: Boolean(webhookSecret),
+      appUrlHttps,
+      pollingDisabled: true,
+      webhookPath: '/api/telegram/webhook',
+    });
+  });
+
+  // Admin ONLY: Verify bot connection, check for webhook/polling conflicts, and send a safe test alert
+  app.post('/api/telegram/test', requireAdmin, async (_req: Request, res: Response) => {
+    const { botToken, chatId } = getTelegramConfig();
+    if (!botToken || !chatId) {
+      res.status(400).json({
+        error:
+          'Fadlan marka hore geli TELEGRAM_BOT_TOKEN iyo TELEGRAM_CHAT_ID qaybta Secrets.',
+      });
+      return;
+    }
+
+    try {
+      const [me, webhookInfo] = await Promise.all([
+        callTelegramApi(botToken, 'getMe'),
+        callTelegramApi(botToken, 'getWebhookInfo'),
+      ]);
+
+      if (!me.ok || !me.result) {
+        res.status(400).json({
+          error: 'Furaha TELEGRAM_BOT_TOKEN ma shaqaynayo. Fadlan hubi @BotFather.',
+        });
+        return;
+      }
+
+      const sendRes = await callTelegramApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: 'Tijaabo guul leh: Online business Telegram Bot waa diyaar, wax iska hor imaansho ahna ma jiraan.',
+      });
+
+      if (!sendRes.ok) {
+        res.status(400).json({
+          error:
+            'Fariinta lama diri karin. Hubi inaad /start ku dhufatay bot-ka iyo in TELEGRAM_CHAT_ID sax yahay.',
+        });
+        return;
+      }
+
+      const existingWebhookUrl =
+        typeof webhookInfo.result?.url === 'string' ? webhookInfo.result.url : '';
+
+      res.json({
+        ok: true,
+        botUsername:
+          typeof me.result.username === 'string' ? `@${me.result.username}` : 'Bot',
+        webhookActive: Boolean(existingWebhookUrl),
+        pendingUpdateCount: Number(webhookInfo.result?.pending_update_count) || 0,
+      });
+    } catch {
+      res.status(502).json({
+        error: 'Xiriirka Telegram waa la gaari waayey xilligan.',
+      });
+    }
+  });
+
+  // Admin ONLY: Safely register this server's webhook URL (prevents 409 getUpdates polling clashes)
+  app.post('/api/telegram/sync-webhook', requireAdmin, async (_req: Request, res: Response) => {
+    const { botToken, webhookSecret } = getTelegramConfig();
+    if (!botToken || !webhookSecret) {
+      res.status(400).json({
+        error:
+          'Waxaa loo baahan yahay TELEGRAM_BOT_TOKEN iyo TELEGRAM_WEBHOOK_SECRET oo ku jira Secrets.',
+      });
+      return;
+    }
+
+    const rawAppUrl = process.env.APP_URL?.trim() || '';
+    let webhookUrl = '';
+    try {
+      const parsed = new URL(rawAppUrl);
+      if (parsed.protocol !== 'https:') {
+        res.status(400).json({
+          error: 'APP_URL waa inuu ahaadaa https:// si Telegram Webhook u shaqeeyo.',
+        });
+        return;
+      }
+      webhookUrl = `${parsed.origin}/api/telegram/webhook`;
+    } catch {
+      res.status(400).json({
+        error: 'APP_URL sax ah lama helin.',
+      });
+      return;
+    }
+
+    try {
+      const result = await callTelegramApi(botToken, 'setWebhook', {
+        url: webhookUrl,
+        secret_token: webhookSecret,
+        allowed_updates: ['message'],
+        drop_pending_updates: false,
+      });
+
+      if (!result.ok) {
+        res.status(400).json({
+          error: 'Webhook-ka lama dejin karin. Hubi TELEGRAM_BOT_TOKEN.',
+        });
+        return;
+      }
+
+      res.json({ ok: true, webhookPath: '/api/telegram/webhook' });
+    } catch {
+      res.status(502).json({
+        error: 'Xiriirka Telegram waa la gaari waayey xilligan.',
+      });
+    }
+  });
+
+  // Telegram Webhook (fail-closed secret check, idempotent update_id, authorized admin chat lock)
+  app.post('/api/telegram/webhook', async (req: Request, res: Response) => {
+    const { botToken, chatId, webhookSecret } = getTelegramConfig();
+    if (!webhookSecret) {
+      res.status(503).json({ error: 'Webhook secret not configured' });
+      return;
+    }
+
+    const headerSecret = String(
+      req.headers['x-telegram-bot-api-secret-token'] || '',
+    );
+    if (!verifySecretToken(headerSecret, webhookSecret)) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      update_id?: unknown;
+      message?: { chat?: { id?: unknown }; text?: unknown };
+    };
+    const updateId = Number(body.update_id);
+    if (!Number.isInteger(updateId) || updateId <= 0) {
+      res.status(400).json({ error: 'Invalid update' });
+      return;
+    }
+
+    if (processedTelegramUpdateIds.has(updateId)) {
+      res.json({ ok: true, duplicate: true });
+      return;
+    }
+    rememberBounded(processedTelegramUpdateIds, updateId, 1000);
+
+    const incomingChatId = String(body.message?.chat?.id ?? '');
+    const text = typeof body.message?.text === 'string' ? body.message.text.trim() : '';
+
+    if (botToken && chatId && incomingChatId === chatId && text.startsWith('/')) {
+      const cmd = text.split(/\s+/)[0].toLowerCase();
+      if (cmd === '/start' || cmd === '/status') {
+        void callTelegramApi(botToken, 'sendMessage', {
+          chat_id: chatId,
+          text: 'Online business Bot waa diyaar. Dalabyada cusub toos ayaad halkan uga heli doontaa.',
+        }).catch(() => {});
+      } else if (cmd === '/dalabyo') {
+        try {
+          const orders = await loadPersistentOrders();
+          const recent = orders.slice(0, 5);
+          const summary =
+            recent.length === 0
+              ? 'Diwaanku hadda wuu madhan yahay.'
+              : recent
+                  .map(
+                    (o) =>
+                      `• <b>${escapeTelegramHtml(o.orderCode)}</b> — ${escapeTelegramHtml(o.customerName)} (${escapeTelegramHtml(o.serviceName)})`,
+                  )
+                  .join('\n');
+          void callTelegramApi(botToken, 'sendMessage', {
+            chat_id: chatId,
+            text: `<b>Dalabyada ugu dambeeyey (${orders.length}):</b>\n${summary}`,
+            parse_mode: 'HTML',
+          }).catch(() => {});
+        } catch {
+          // Ignore transient read failures in webhook response
+        }
+      }
+    }
+
     res.json({ ok: true });
   });
 

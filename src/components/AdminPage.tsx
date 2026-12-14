@@ -1,5 +1,6 @@
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  CheckCircle2,
   Download,
   Edit3,
   ExternalLink,
@@ -12,6 +13,8 @@ import {
   Plus,
   Printer,
   Search,
+  Send,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -41,7 +44,16 @@ interface AdminPageProps {
   onRefreshServices: () => Promise<void>;
 }
 
-type AdminTab = 'diwaanka' | 'shaqooyinka';
+type AdminTab = 'diwaanka' | 'shaqooyinka' | 'telegram';
+
+interface TelegramStatusInfo {
+  tokenConfigured: boolean;
+  chatIdConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  appUrlHttps: boolean;
+  pollingDisabled: boolean;
+  webhookPath: string;
+}
 
 const STATUS_FILTERS: { id: 'all' | OrderStatus; label: string }[] = [
   { id: 'all', label: 'Dhammaan' },
@@ -237,6 +249,12 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
   const [confirmDeleteJobId, setConfirmDeleteJobId] = useState<string | null>(null);
 
+  // Telegram Bot readiness & conflict protection state
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatusInfo | null>(null);
+  const [telegramBusy, setTelegramBusy] = useState(false);
+  const [telegramNotice, setTelegramNotice] = useState<string | null>(null);
+  const [telegramError, setTelegramError] = useState<string | null>(null);
+
   const loadOrders = useCallback(async () => {
     if (!adminToken) return;
     setOrdersLoading(true);
@@ -253,13 +271,80 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     }
   }, [adminToken]);
 
+  const loadTelegramStatus = useCallback(async () => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch('/api/telegram/status', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as TelegramStatusInfo;
+        setTelegramStatus(data);
+      }
+    } catch {
+      // Ignore transient status fetch error
+    }
+  }, [adminToken]);
+
   useEffect(() => {
     if (isAdminAuthenticated) {
       void loadOrders();
+      void loadTelegramStatus();
     } else {
       setOrders([]);
+      setTelegramStatus(null);
     }
-  }, [isAdminAuthenticated, loadOrders]);
+  }, [isAdminAuthenticated, loadOrders, loadTelegramStatus]);
+
+  const handleTestTelegram = async () => {
+    if (!adminToken) return;
+    setTelegramBusy(true);
+    setTelegramNotice(null);
+    setTelegramError(null);
+    try {
+      const res = await fetch('/api/telegram/test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTelegramError(data.error || 'Tijaabada Telegram way fashilantay.');
+      } else {
+        setTelegramNotice(
+          `Xiriirka ${data.botUsername || 'Bot'} wuu guuleystay. Fariin tijaabo ah ayaa laguugu soo diray Telegram.`,
+        );
+      }
+    } catch {
+      setTelegramError('Xiriirka server-ka waa la gaari waayey.');
+    } finally {
+      setTelegramBusy(false);
+    }
+  };
+
+  const handleSyncTelegramWebhook = async () => {
+    if (!adminToken) return;
+    setTelegramBusy(true);
+    setTelegramNotice(null);
+    setTelegramError(null);
+    try {
+      const res = await fetch('/api/telegram/sync-webhook', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTelegramError(data.error || 'Webhook-ka lama dejin karin.');
+      } else {
+        setTelegramNotice(
+          'Webhook-ka Telegram si ammaan ah ayaa loo xiray (iska hor imaansho 409 ma dhici doono).',
+        );
+      }
+    } catch {
+      setTelegramError('Xiriirka server-ka waa la gaari waayey.');
+    } finally {
+      setTelegramBusy(false);
+    }
+  };
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.toLowerCase().trim();
@@ -598,6 +683,17 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
                 }`}
               >
                 Maamulka Shaqooyinka ({services.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('telegram')}
+                className={`whitespace-nowrap px-4 py-2 rounded-md text-xs sm:text-sm font-semibold transition-colors ${
+                  activeTab === 'telegram'
+                    ? 'bg-primary text-on-primary'
+                    : 'text-on-surface-variant hover:text-on-surface'
+                }`}
+              >
+                Telegram Bot
               </button>
             </div>
 
@@ -1279,6 +1375,127 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
                   </footer>
                 </article>
               ))}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 3: TELEGRAM BOT (Conflict Protection & Connection Readiness) */}
+        {activeTab === 'telegram' && (
+          <section className="bg-surface-container-lowest border border-outline-variant rounded-xl p-5 sm:p-6 flex flex-col gap-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-outline-variant">
+              <div className="flex flex-col gap-1">
+                <h2 className="font-headline text-lg font-bold text-on-surface flex items-center gap-2">
+                  <Send className="w-5 h-5 text-primary" aria-hidden="true" />
+                  <span>Xiriirka Telegram Bot &amp; Ilaalinta Iska Hor Imaanshaha</span>
+                </h2>
+                <p className="text-xs sm:text-sm text-on-surface-variant">
+                  Nidaamku wuxuu diyaar u yahay inuu dalabyada cusub toos ugu soo diro Telegram isagoon khalkhal gelin kaydka, sawirrada, ama foomamka.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-secondary-container text-on-secondary-container text-xs font-semibold shrink-0 self-start sm:self-auto">
+                <ShieldCheck className="w-4 h-4 text-primary" aria-hidden="true" />
+                <span>Ilaalinta 409 waa firfircoon tahay</span>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-lg bg-surface border border-outline-variant flex flex-col gap-1">
+                <span className="text-xs text-on-surface-variant">TELEGRAM_BOT_TOKEN</span>
+                <span
+                  className={`text-sm font-bold ${
+                    telegramStatus?.tokenConfigured ? 'text-primary' : 'text-on-surface'
+                  }`}
+                >
+                  {telegramStatus?.tokenConfigured ? 'Diyaar (Waa ku jiraa)' : 'Weli lama gelin'}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-lg bg-surface border border-outline-variant flex flex-col gap-1">
+                <span className="text-xs text-on-surface-variant">TELEGRAM_CHAT_ID</span>
+                <span
+                  className={`text-sm font-bold ${
+                    telegramStatus?.chatIdConfigured ? 'text-primary' : 'text-on-surface'
+                  }`}
+                >
+                  {telegramStatus?.chatIdConfigured ? 'Diyaar (Waa ku jiraa)' : 'Weli lama gelin'}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-lg bg-surface border border-outline-variant flex flex-col gap-1">
+                <span className="text-xs text-on-surface-variant">TELEGRAM_WEBHOOK_SECRET</span>
+                <span
+                  className={`text-sm font-bold ${
+                    telegramStatus?.webhookSecretConfigured ? 'text-primary' : 'text-on-surface'
+                  }`}
+                >
+                  {telegramStatus?.webhookSecretConfigured ? 'Diyaar (Waa ku jiraa)' : 'Ikhtiyaari / Ma jiro'}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-lg bg-surface border border-outline-variant flex flex-col gap-1">
+                <span className="text-xs text-on-surface-variant">Habka Shaqada</span>
+                <span className="text-sm font-bold text-primary">
+                  Webhook + SendMessage (Polling la’aan)
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-surface border border-outline-variant rounded-xl p-4 flex flex-col gap-2">
+              <h3 className="text-sm font-bold text-on-surface">
+                Waxyaabaha laga ilaaliyey iska hor imaanshaha:
+              </h3>
+              <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-on-surface-variant">
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>Ma jiro getUpdates polling — xiriirka Dev iyo Shared isma qabsan doonaan (409 ma dhacayo).</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>Dalab kasta hal mar keliya ayaa loo diraa Telegram si looga fogaado fariimo soo noqnoqda.</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>Haddii Telegram gaabiyo ama go’o, dalabka macmiilka iyo Diwaanku weli si caadi ah ayay u shaqeynayaan.</span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-primary shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>Furaha Bot-ka wuxuu ku egyahay server-ka (Secrets), marnaba laguma muujiyo bogga.</span>
+                </li>
+              </ul>
+            </div>
+
+            {telegramError && (
+              <p
+                role="alert"
+                className="p-3 rounded-md bg-error-container text-on-error-container text-xs sm:text-sm font-medium"
+              >
+                {telegramError}
+              </p>
+            )}
+
+            {telegramNotice && (
+              <p className="p-3 rounded-md bg-secondary-container text-on-secondary-container text-xs sm:text-sm font-medium">
+                {telegramNotice}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={telegramBusy}
+                onClick={() => void handleTestTelegram()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-primary text-on-primary text-xs sm:text-sm font-semibold hover:bg-primary-container disabled:opacity-60 transition-colors min-h-[42px]"
+              >
+                <Send className="w-4 h-4" aria-hidden="true" />
+                <span>{telegramBusy ? 'Waa la hubinayaa...' : 'Tijaabi Xiriirka Telegram'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={telegramBusy}
+                onClick={() => void handleSyncTelegramWebhook()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-md bg-surface border border-outline-variant text-xs sm:text-sm font-semibold text-on-surface hover:border-primary hover:text-primary disabled:opacity-60 transition-colors min-h-[42px]"
+              >
+                <ShieldCheck className="w-4 h-4 text-primary" aria-hidden="true" />
+                <span>Diyaari Webhook (Iska ilaali 409)</span>
+              </button>
             </div>
           </section>
         )}

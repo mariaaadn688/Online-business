@@ -7,8 +7,7 @@ import { AppView, Header } from './components/Header';
 import { HomePage } from './components/HomePage';
 import { OrderModal } from './components/OrderModal';
 import { AuthProvider } from './context/AuthContext';
-import { SERVICE_PACKAGES } from './data/services';
-import { fetchServices } from './services/catalogService';
+import { fetchServices, SERVICE_PACKAGES } from './services/catalogService';
 import { ServicePackage } from './types/order';
 
 function AppShell() {
