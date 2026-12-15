@@ -106,6 +106,34 @@ export function validateOrderInput(input: JobOrderFormInput): string | null {
   return null;
 }
 
+async function sendNetlifyTelegramOrderAlert(order: JobOrder): Promise<void> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  try {
+    await fetch('/.netlify/functions/telegram-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order: {
+          id: order.id,
+          orderCode: order.orderCode,
+          serviceName: order.serviceName,
+          customerName: order.customerName,
+          location: order.location,
+          phone: order.phone,
+          whatsapp: order.whatsapp,
+          brief: order.brief,
+        },
+      }),
+      signal: controller.signal,
+    });
+  } catch {
+    // Non-blocking: customer order must remain saved even if Telegram endpoint is absent
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 export async function createJobOrder(
   input: JobOrderFormInput,
   services: ServicePackage[],
@@ -211,6 +239,10 @@ export async function createJobOrder(
     if (!apiReachable) {
       handleFirestoreError(err, OperationType.CREATE, `orders/${order.id}`);
     }
+  }
+
+  if (!apiReachable) {
+    await sendNetlifyTelegramOrderAlert(order);
   }
 
   return order;

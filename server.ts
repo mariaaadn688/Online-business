@@ -1375,13 +1375,18 @@ async function sendTelegramOrderAlert(order: JobOrder): Promise<void> {
   ];
 
   try {
-    await callTelegramApi(botToken, 'sendMessage', {
+    const sendRes = await callTelegramApi(botToken, 'sendMessage', {
       chat_id: chatId,
       text: lines.join('\n'),
       parse_mode: 'HTML',
       disable_web_page_preview: true,
     });
+    if (!sendRes.ok) {
+      notifiedOrderIds.delete(order.id);
+      console.error('[telegram] Order alert rejected by Telegram API');
+    }
   } catch {
+    notifiedOrderIds.delete(order.id);
     // Non-blocking: customer order flow must never fail if Telegram is unreachable
   }
 }
