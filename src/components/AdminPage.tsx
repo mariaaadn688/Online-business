@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -15,14 +15,16 @@ import {
   Send,
   ShieldCheck,
   Trash2,
-  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { buildAdminHeaders } from '../lib/firebase';
 import { readJsonSafe } from '../lib/http';
 import {
+  CATEGORY_LABELS,
   createServiceItem,
   deleteServiceItem,
+  getCachedJobImageUrl,
+  PRESET_JOB_IMAGES,
   resolveJobImageFallbackUrl,
   ServiceMutationPayload,
   updateServiceItem,
@@ -64,6 +66,64 @@ const STATUS_FILTERS: { id: 'all' | OrderStatus; label: string }[] = [
   { id: 'dib_u_eegis', label: 'Dib-u-eegis' },
   { id: 'dhammaaday', label: 'Dhammaaday' },
 ];
+
+const JOB_TYPE_OPTIONS = [
+  'Waqti Buuxa',
+  'Waqti Dhiman',
+  'Shaqo Online ah',
+  'Mashruuc',
+  '2 maalmood',
+  '3 maalmood',
+  '4 maalmood',
+  '5 maalmood',
+];
+
+const CUSTOM_CATEGORIES_STORAGE_KEY = 'ob_custom_job_categories_v1';
+
+const STANDARD_CATEGORY_OPTIONS: Array<{ category: ServiceCategory; label: string }> = [
+  { category: 'maamul', label: CATEGORY_LABELS.maamul },
+  { category: 'ganacsi', label: CATEGORY_LABELS.ganacsi },
+  { category: 'suuqgeyn', label: CATEGORY_LABELS.suuqgeyn },
+];
+
+function resolveCategoryBucket(
+  label: string,
+  fallback: ServiceCategory = 'ganacsi',
+): ServiceCategory {
+  const normalized = label.trim().toLowerCase();
+  const matched = STANDARD_CATEGORY_OPTIONS.find(
+    (item) => item.label.toLowerCase() === normalized,
+  );
+  return matched ? matched.category : fallback;
+}
+
+function loadStoredCustomCategories(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_CATEGORIES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter((item) => item.length >= 2 && item.length <= 60);
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredCustomCategories(categories: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      CUSTOM_CATEGORIES_STORAGE_KEY,
+      JSON.stringify(categories.slice(0, 40)),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function formatDateTime(ms: number): string {
   try {
@@ -216,12 +276,13 @@ function AdminServiceThumb({
   containerClass: string;
   imgClass: string;
 }) {
-  const [src, setSrc] = useState(imageUrl);
+  const initialResolved = getCachedJobImageUrl(imageUrl) || imageUrl;
+  const [src, setSrc] = useState(initialResolved);
   const [failed, setFailed] = useState(false);
   const [triedFallback, setTriedFallback] = useState(false);
 
   useEffect(() => {
-    setSrc(imageUrl);
+    setSrc(getCachedJobImageUrl(imageUrl) || imageUrl);
     setFailed(false);
     setTriedFallback(false);
   }, [imageUrl]);
@@ -242,9 +303,9 @@ function AdminServiceThumb({
         alt={alt}
         referrerPolicy="no-referrer"
         onError={() => {
-          if (!triedFallback && src.startsWith('/api/job-images/')) {
+          if (!triedFallback && imageUrl.startsWith('/api/job-images/')) {
             setTriedFallback(true);
-            void resolveJobImageFallbackUrl(src).then((fallbackDataUrl) => {
+            void resolveJobImageFallbackUrl(imageUrl).then((fallbackDataUrl) => {
               if (fallbackDataUrl) {
                 setSrc(fallbackDataUrl);
               } else {
@@ -283,13 +344,19 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
   const [expandedBriefId, setExpandedBriefId] = useState<string | null>(null);
 
   // Jobs management modal/drawer state
+  const jobFormRef = useRef<HTMLFormElement | null>(null);
   const [editingService, setEditingService] = useState<ServicePackage | null>(null);
   const [showJobForm, setShowJobForm] = useState(false);
   const [jobTitle, setJobTitle] = useState('');
   const [jobSubtitle, setJobSubtitle] = useState('');
-  const [jobCategory, setJobCategory] = useState<ServiceCategory>('maamul');
-  const [jobPrice, setJobPrice] = useState('250');
-  const [jobDuration, setJobDuration] = useState('3 maalmood');
+  const [jobCategory, setJobCategory] = useState<ServiceCategory>('ganacsi');
+  const [jobCategoryLabel, setJobCategoryLabel] = useState<string>(CATEGORY_LABELS.ganacsi);
+  const [customCategories, setCustomCategories] = useState<string[]>(() =>
+    loadStoredCustomCategories(),
+  );
+  const [addingCustomCategory, setAddingCustomCategory] = useState(false);
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [jobDuration, setJobDuration] = useState('Waqti Buuxa');
   const [jobExpert, setJobExpert] = useState('');
   const [jobDescription, setJobDescription] = useState('');
   const [jobDeliverables, setJobDeliverables] = useState('');
@@ -424,34 +491,116 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     });
   }, [orders, statusFilter, orderSearch]);
 
+  const allCategoryOptions = useMemo(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (raw: string) => {
+      const cleaned = raw.trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(cleaned);
+      }
+    };
+
+    for (const std of STANDARD_CATEGORY_OPTIONS) pushUnique(std.label);
+    for (const c of customCategories) pushUnique(c);
+    for (const svc of services) pushUnique(svc.categoryLabel);
+    pushUnique(jobCategoryLabel);
+    return list;
+  }, [customCategories, services, jobCategoryLabel]);
+
+  const registerCustomCategory = (rawLabel: string): string => {
+    const cleaned = rawLabel.trim();
+    const key = cleaned.toLowerCase();
+    const existingMatch = allCategoryOptions.find(
+      (opt) => opt.toLowerCase() === key,
+    );
+    if (existingMatch) return existingMatch;
+
+    setCustomCategories((prev) => {
+      const next = prev.some((c) => c.toLowerCase() === key)
+        ? prev
+        : [...prev, cleaned];
+      saveStoredCustomCategories(next);
+      return next;
+    });
+    return cleaned;
+  };
+
+  const handleSelectCategoryLabel = (value: string) => {
+    setJobFormError(null);
+    if (value === '__custom__') {
+      setAddingCustomCategory(true);
+      setCustomCategoryInput('');
+      return;
+    }
+    setAddingCustomCategory(false);
+    setCustomCategoryInput('');
+    setJobCategoryLabel(value);
+    setJobCategory(
+      resolveCategoryBucket(value, editingService?.category || 'ganacsi'),
+    );
+  };
+
+  const handleConfirmCustomCategory = () => {
+    const trimmed = customCategoryInput.trim();
+    if (trimmed.length < 2 || trimmed.length > 60) {
+      setJobFormError('Magaca qaybta cusub waa inuu ahaadaa 2 ilaa 60 xaraf.');
+      return;
+    }
+    setJobFormError(null);
+    const registered = registerCustomCategory(trimmed);
+    setJobCategoryLabel(registered);
+    setJobCategory(
+      resolveCategoryBucket(registered, editingService?.category || 'ganacsi'),
+    );
+    setCustomCategoryInput('');
+    setAddingCustomCategory(false);
+  };
+
+  const scrollToJobForm = () => {
+    requestAnimationFrame(() => {
+      jobFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
   const openNewJobForm = () => {
     setEditingService(null);
     setJobTitle('');
     setJobSubtitle('');
-    setJobCategory('maamul');
-    setJobPrice('250');
-    setJobDuration('3 maalmood');
+    setJobCategory('ganacsi');
+    setJobCategoryLabel(CATEGORY_LABELS.ganacsi);
+    setAddingCustomCategory(false);
+    setCustomCategoryInput('');
+    setJobDuration('Waqti Buuxa');
     setJobExpert('');
     setJobDescription('');
     setJobDeliverables('');
     setJobImageUrl('');
     setJobFormError(null);
     setShowJobForm(true);
+    scrollToJobForm();
   };
 
   const openEditJobForm = (svc: ServicePackage) => {
+    const resolvedLabel = (svc.categoryLabel || CATEGORY_LABELS[svc.category]).trim();
     setEditingService(svc);
     setJobTitle(svc.title);
     setJobSubtitle(svc.subtitle);
     setJobCategory(svc.category);
-    setJobPrice(String(svc.price));
-    setJobDuration(svc.durationDays);
+    setJobCategoryLabel(resolvedLabel);
+    setAddingCustomCategory(false);
+    setCustomCategoryInput('');
+    setJobDuration(svc.durationDays || 'Waqti Buuxa');
     setJobExpert(svc.expertName);
     setJobDescription(svc.description);
     setJobDeliverables(svc.deliverables.join('\n'));
     setJobImageUrl(svc.imageUrl || '');
     setJobFormError(null);
     setShowJobForm(true);
+    scrollToJobForm();
   };
 
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -484,12 +633,35 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     if (!adminToken) return;
     setJobFormError(null);
 
+    let finalCategoryLabel = jobCategoryLabel.trim();
+    if (addingCustomCategory && customCategoryInput.trim().length > 0) {
+      const pendingCustom = customCategoryInput.trim();
+      if (pendingCustom.length < 2 || pendingCustom.length > 60) {
+        setJobFormError('Magaca qaybta cusub waa inuu ahaadaa 2 ilaa 60 xaraf.');
+        return;
+      }
+      finalCategoryLabel = registerCustomCategory(pendingCustom);
+      setJobCategoryLabel(finalCategoryLabel);
+      setAddingCustomCategory(false);
+      setCustomCategoryInput('');
+    }
+    const finalCategory = resolveCategoryBucket(
+      finalCategoryLabel,
+      editingService?.category || jobCategory,
+    );
+
+    const preservedPrice =
+      editingService && editingService.price >= 1 && editingService.price <= 50000
+        ? Math.round(editingService.price)
+        : 250;
+
     const payload: ServiceMutationPayload = {
       title: jobTitle.trim(),
       subtitle: jobSubtitle.trim(),
       description: jobDescription.trim(),
-      category: jobCategory,
-      price: Number(jobPrice),
+      category: finalCategory,
+      categoryLabel: finalCategoryLabel,
+      price: preservedPrice,
       durationDays: jobDuration.trim(),
       expertName: jobExpert.trim(),
       imageUrl: jobImageUrl.trim(),
@@ -1063,202 +1235,279 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
 
             {showJobForm && (
               <form
+                ref={jobFormRef}
                 onSubmit={handleSaveJob}
-                className="bg-surface-container-lowest border border-primary/40 rounded-xl p-6 flex flex-col gap-5"
+                className="bg-surface-container-lowest border border-outline-variant rounded-2xl p-5 sm:p-6 flex flex-col gap-4 scroll-mt-20"
               >
                 <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
-                  <h3 className="font-headline text-lg font-bold text-on-surface">
-                    {editingService ? `Wax ka beddel: ${editingService.title}` : 'Ku dar shaqo cusub'}
+                  <h3 className="font-headline text-lg sm:text-xl font-bold text-on-surface">
+                    {editingService ? `Wax ka Beddel: ${editingService.title}` : 'Ku Dar Shaqo Cusub'}
                   </h3>
                   <button
                     type="button"
                     onClick={() => setShowJobForm(false)}
-                    aria-label="Xir foomka"
-                    className="inline-flex items-center justify-center w-9 h-9 rounded-md text-on-surface-variant hover:bg-surface-container"
+                    className="text-sm font-semibold text-on-surface-variant hover:text-on-surface transition-colors px-2 py-1"
                   >
-                    <X className="w-5 h-5" />
+                    Ka Noqo
                   </button>
                 </div>
 
-                {/* Image Upload */}
-                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 rounded-xl bg-surface border border-outline-variant">
-                  {jobImageUrl ? (
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-sm font-semibold text-on-surface">
+                    Cinwaanka Shaqada
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={jobTitle}
+                    onChange={(e) => setJobTitle(e.target.value)}
+                    placeholder="Tusaale: Naqshadeeye Garaafika ah"
+                    className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:border-primary focus:outline-none min-h-[44px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-sm font-semibold text-on-surface">
+                    Shirkadda / Qaybta
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={jobSubtitle}
+                    onChange={(e) => setJobSubtitle(e.target.value)}
+                    placeholder="Tusaale: Hilaac Media"
+                    className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:border-primary focus:outline-none min-h-[44px]"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="admin-job-category-select"
+                        className="text-sm font-semibold text-on-surface"
+                      >
+                        Qaybta Shaqada
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJobFormError(null);
+                          setAddingCustomCategory((prev) => !prev);
+                          setCustomCategoryInput('');
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                      >
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{addingCustomCategory ? 'Xir' : 'Ku dar qayb'}</span>
+                      </button>
+                    </div>
+                    <select
+                      id="admin-job-category-select"
+                      value={addingCustomCategory ? '__custom__' : jobCategoryLabel}
+                      onChange={(e) => handleSelectCategoryLabel(e.target.value)}
+                      className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
+                    >
+                      {allCategoryOptions.map((catLabel) => (
+                        <option key={catLabel} value={catLabel}>
+                          {catLabel}
+                        </option>
+                      ))}
+                      <option value="__custom__">+ Ku dar qayb cusub...</option>
+                    </select>
+
+                    {addingCustomCategory && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={customCategoryInput}
+                          onChange={(e) => setCustomCategoryInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleConfirmCustomCategory();
+                            }
+                          }}
+                          placeholder="Geli qayb cusub (tusaale: Teknoolojiyad)"
+                          maxLength={60}
+                          autoFocus
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-surface-container-lowest border border-primary text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:outline-none min-h-[40px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleConfirmCustomCategory}
+                          className="shrink-0 px-3.5 py-2 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:bg-primary-container transition-colors min-h-[40px]"
+                        >
+                          Ku dar
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-sm font-semibold text-on-surface">
+                      Nooca Shaqada
+                    </span>
+                    <select
+                      value={jobDuration}
+                      onChange={(e) => setJobDuration(e.target.value)}
+                      className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
+                    >
+                      {!JOB_TYPE_OPTIONS.includes(jobDuration) && jobDuration.trim() && (
+                        <option value={jobDuration}>{jobDuration}</option>
+                      )}
+                      {JOB_TYPE_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-sm font-semibold text-on-surface">
+                    Goobta Shaqada
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={jobExpert}
+                    onChange={(e) => setJobExpert(e.target.value)}
+                    placeholder="Tusaale: Muqdisho · Taleex"
+                    className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:border-primary focus:outline-none min-h-[44px]"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-sm font-semibold text-on-surface">
+                    Faahfaahinta Shaqada
+                  </span>
+                  <textarea
+                    rows={4}
+                    required
+                    value={jobDescription}
+                    onChange={(e) => setJobDescription(e.target.value)}
+                    placeholder="Sharax waxa uu qabanayo qofka shaqadan hela..."
+                    className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:border-primary focus:outline-none"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1.5">
+                  <span className="text-sm font-semibold text-on-surface">
+                    Shuruudaha (Halkii sadarba hal shuruud)
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={jobDeliverables}
+                    onChange={(e) => setJobDeliverables(e.target.value)}
+                    placeholder={'Khibrad ugu yaraan 1 sano ah\nWaqti dhowris iyo daacadnimo'}
+                    className="px-3.5 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:border-primary focus:outline-none"
+                  />
+                </label>
+
+                {/* Image Picker: Phone Upload, Preset Thumbnails, or HTTPS Link */}
+                <div className="flex flex-col gap-3 p-4 rounded-xl bg-surface border border-outline-variant">
+                  <span className="text-sm font-semibold text-on-surface">
+                    Sawirka Shaqada (Ka soo qaad taleefankaaga, dooro mid, ama geli link)
+                  </span>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-surface-container-lowest border border-outline-variant text-xs sm:text-sm font-semibold text-on-surface hover:border-primary transition-colors min-h-[42px]">
+                      <ImagePlus className="w-4 h-4 text-primary" aria-hidden="true" />
+                      <span>
+                        {uploadingImage ? 'Waa la soo gelinayaa...' : 'Ka Soo Qaad Taleefankaaga'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={uploadingImage}
+                        onChange={(e) => void handleImageUpload(e)}
+                        className="sr-only"
+                      />
+                    </label>
+                    {jobImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setJobImageUrl('')}
+                        className="px-3 py-2 rounded-lg text-xs font-semibold text-error hover:bg-error-container transition-colors"
+                      >
+                        Ka saar sawirka
+                      </button>
+                    )}
+                  </div>
+
+                  {jobImageUrl && (
                     <AdminServiceThumb
                       imageUrl={jobImageUrl}
                       alt={jobTitle || 'Sawirka shaqada'}
-                      containerClass="max-w-[200px] w-full sm:w-auto rounded-lg bg-surface-container-low border border-outline-variant overflow-hidden shrink-0"
-                      imgClass="w-full sm:w-auto sm:max-h-40 h-auto block"
+                      containerClass="w-full max-w-[260px] rounded-lg bg-surface-container-low border border-outline-variant overflow-hidden"
+                      imgClass="w-full h-32 object-cover block"
                     />
-                  ) : (
-                    <div className="w-36 h-28 rounded-lg bg-surface-container-low border border-dashed border-outline-variant flex items-center justify-center text-on-surface-variant shrink-0">
-                      <ImagePlus className="w-6 h-6" aria-hidden="true" />
-                    </div>
                   )}
-                  <div className="flex flex-col gap-2">
-                    <span className="text-sm font-semibold text-on-surface">
-                      Sawirka shaqada (ikhtiyaari)
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="cursor-pointer inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-surface-container-lowest border border-outline-variant text-xs font-semibold text-on-surface hover:border-primary transition-colors">
-                        <ImagePlus className="w-4 h-4 text-primary" aria-hidden="true" />
-                        <span>
-                          {uploadingImage ? 'Waa la soo gelinayaa...' : 'Soo geli sawir'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          disabled={uploadingImage}
-                          onChange={(e) => void handleImageUpload(e)}
-                          className="sr-only"
-                        />
-                      </label>
-                      {jobImageUrl && (
+
+                  <div className="flex items-center gap-2.5 overflow-x-auto py-1">
+                    {PRESET_JOB_IMAGES.map((preset) => {
+                      const isSelected = jobImageUrl === preset.url;
+                      return (
                         <button
+                          key={preset.id}
                           type="button"
-                          onClick={() => setJobImageUrl('')}
-                          className="px-3 py-2 rounded-md text-xs font-semibold text-error hover:bg-error-container"
+                          onClick={() => setJobImageUrl(preset.url)}
+                          title={preset.label}
+                          aria-label={`Dooro sawirka ${preset.label}`}
+                          className={`relative shrink-0 w-24 h-16 rounded-lg overflow-hidden border-2 transition-all ${
+                            isSelected
+                              ? 'border-primary ring-2 ring-primary/25'
+                              : 'border-outline-variant hover:border-primary/60'
+                          }`}
                         >
-                          Ka saar sawirka
+                          <img
+                            src={preset.url}
+                            alt={preset.label}
+                            className="w-full h-full object-cover block"
+                          />
                         </button>
-                      )}
-                    </div>
-                    <span className="text-xs text-on-surface-variant">
-                      PNG, JPG, ama WEBP (ugu badnaan 3MB).
-                    </span>
+                      );
+                    })}
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">
-                      Magaca shaqada
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      value={jobTitle}
-                      onChange={(e) => setJobTitle(e.target.value)}
-                      placeholder="Tusaale: Naqshadaynta Website-ka Ganacsiga"
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">
-                      Cinwaan kooban
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      value={jobSubtitle}
-                      onChange={(e) => setJobSubtitle(e.target.value)}
-                      placeholder="Tusaale: Dhisid casri ah iyo suuqgeyn"
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">Qaybta</span>
-                    <select
-                      value={jobCategory}
-                      onChange={(e) => setJobCategory(e.target.value as ServiceCategory)}
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
-                    >
-                      <option value="maamul">Maamulka kooxda</option>
-                      <option value="ganacsi">Ganacsiga</option>
-                      <option value="suuqgeyn">Suuqgeynta</option>
-                    </select>
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">Qiimaha ($)</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={50000}
-                      required
-                      value={jobPrice}
-                      onChange={(e) => setJobPrice(e.target.value)}
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm font-mono text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">Muddada</span>
-                    <input
-                      type="text"
-                      required
-                      value={jobDuration}
-                      onChange={(e) => setJobDuration(e.target.value)}
-                      placeholder="4 maalmood"
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">Khabiirka</span>
-                    <input
-                      type="text"
-                      required
-                      value={jobExpert}
-                      onChange={(e) => setJobExpert(e.target.value)}
-                      placeholder="Magaca khabiirka"
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none min-h-[44px]"
-                    />
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">
-                      Faahfaahinta shaqada
-                    </span>
-                    <textarea
-                      rows={4}
-                      required
-                      value={jobDescription}
-                      onChange={(e) => setJobDescription(e.target.value)}
-                      placeholder="Sharax waxa shaqadan lagu qabanayo..."
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-sm font-semibold text-on-surface">
-                      Waxyaabaha ku jira (sadarkiiba hal)
-                    </span>
-                    <textarea
-                      rows={4}
-                      value={jobDeliverables}
-                      onChange={(e) => setJobDeliverables(e.target.value)}
-                      placeholder={'Qorshe dhammaystiran\nWarbixin bille ah\nTaageero WhatsApp'}
-                      className="px-3.5 py-2.5 rounded-md bg-surface-container-lowest border border-outline-variant text-sm text-on-surface focus:border-primary focus:outline-none"
-                    />
-                  </label>
+                  <input
+                    type="url"
+                    value={jobImageUrl.startsWith('/') ? '' : jobImageUrl}
+                    onChange={(e) => setJobImageUrl(e.target.value)}
+                    placeholder="Ama geli link sawir (https://...)"
+                    className="w-full px-3.5 py-2 rounded-lg bg-surface-container-lowest border border-outline-variant text-xs sm:text-sm text-on-surface placeholder:text-on-surface-variant/70 focus:border-primary focus:outline-none min-h-[40px]"
+                  />
                 </div>
 
                 {jobFormError && (
-                  <p className="p-3 rounded-md bg-error-container text-on-error-container text-xs font-medium">
+                  <p
+                    role="alert"
+                    className="p-3 rounded-lg bg-error-container text-on-error-container text-xs font-medium"
+                  >
                     {jobFormError}
                   </p>
                 )}
 
-                <div className="flex items-center justify-end gap-3">
+                <div className="flex items-center justify-end gap-3 pt-2 pb-10 sm:pb-2">
                   <button
                     type="button"
                     onClick={() => setShowJobForm(false)}
-                    className="px-4 py-2.5 rounded-md bg-surface border border-outline-variant text-sm font-semibold text-on-surface"
+                    className="px-4 py-2.5 rounded-lg bg-surface border border-outline-variant text-sm font-semibold text-on-surface hover:border-primary transition-colors min-h-[44px]"
                   >
-                    Jooji
+                    Ka Noqo
                   </button>
                   <button
                     type="submit"
                     disabled={savingJob || uploadingImage}
-                    className="px-5 py-2.5 rounded-md bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container disabled:opacity-60"
+                    className="px-5 py-2.5 rounded-lg bg-primary text-on-primary text-sm font-semibold hover:bg-primary-container disabled:opacity-60 transition-colors min-h-[44px]"
                   >
-                    {savingJob ? 'Waa la kaydinayaa...' : 'Kaydi shaqada'}
+                    {savingJob
+                      ? 'Waa la kaydinayaa...'
+                      : editingService
+                        ? 'Kaydi Isbeddelka'
+                        : 'Kaydi Shaqada'}
                   </button>
                 </div>
               </form>
@@ -1294,6 +1543,10 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
                       <h3 className="font-headline text-base font-bold text-on-surface">
                         {svc.title}
                       </h3>
+                      <p className="text-xs font-medium text-on-surface-variant">
+                        {svc.subtitle}
+                        {svc.expertName ? ` · ${svc.expertName}` : ''}
+                      </p>
                       <p className="text-xs text-on-surface-variant line-clamp-2">
                         {svc.description}
                       </p>

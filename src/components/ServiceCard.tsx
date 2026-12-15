@@ -8,7 +8,10 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { resolveJobImageFallbackUrl } from '../services/catalogService';
+import {
+  getCachedJobImageUrl,
+  resolveJobImageFallbackUrl,
+} from '../services/catalogService';
 import { ServicePackage } from '../types/order';
 
 interface ServiceCardProps {
@@ -37,20 +40,22 @@ function getCategoryIcon(serviceId: string) {
 
 export function ServiceCard({ service, onSelect }: ServiceCardProps) {
   const [imgError, setImgError] = useState(false);
-  const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(service.imageUrl);
+  const [resolvedSrc, setResolvedSrc] = useState<string | undefined>(() =>
+    getCachedJobImageUrl(service.imageUrl),
+  );
   const [triedFallback, setTriedFallback] = useState(false);
   const Icon = getCategoryIcon(service.id);
 
   useEffect(() => {
     setImgError(false);
     setTriedFallback(false);
-    setResolvedSrc(service.imageUrl);
+    setResolvedSrc(getCachedJobImageUrl(service.imageUrl));
   }, [service.imageUrl]);
 
   const handleImageError = () => {
-    if (!triedFallback && resolvedSrc?.startsWith('/api/job-images/')) {
+    if (!triedFallback && service.imageUrl?.startsWith('/api/job-images/')) {
       setTriedFallback(true);
-      void resolveJobImageFallbackUrl(resolvedSrc).then((fallbackDataUrl) => {
+      void resolveJobImageFallbackUrl(service.imageUrl).then((fallbackDataUrl) => {
         if (fallbackDataUrl) {
           setResolvedSrc(fallbackDataUrl);
           setImgError(false);
@@ -106,7 +111,8 @@ export function ServiceCard({ service, onSelect }: ServiceCardProps) {
               {service.title}
             </h3>
             <p className="text-xs text-on-surface-variant">
-              Khabiir: {service.expertName} · {service.expertRating}
+              {service.subtitle ? `${service.subtitle} · ` : ''}
+              {service.expertName}
             </p>
           </div>
 

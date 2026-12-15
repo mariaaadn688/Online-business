@@ -163,6 +163,7 @@ export interface ServiceMutationPayload {
   subtitle: string;
   description: string;
   category: ServiceCategory;
+  categoryLabel?: string;
   price: number;
   durationDays: string;
   expertName: string;
@@ -173,11 +174,44 @@ export interface ServiceMutationPayload {
 const LEGACY_READONLY_REST_BASE =
   'https://firestore.googleapis.com/v1/projects/online-business-ec249/databases/(default)/documents';
 
-const CATEGORY_LABELS: Record<ServiceCategory, string> = {
+export const CATEGORY_LABELS: Record<ServiceCategory, string> = {
   maamul: 'Maamulka kooxda',
   ganacsi: 'Ganacsiga',
   suuqgeyn: 'Suuqgeynta',
 };
+
+export const PRESET_JOB_IMAGES: Array<{ id: string; label: string; url: string }> = [
+  {
+    id: 'team',
+    label: 'Maamul & Koox',
+    url: '/src/assets/images/job_3493bcd6-6315-4f38-ab72-1ec2d68d9b38.jpg',
+  },
+  {
+    id: 'strategy',
+    label: 'Qorshe Ganacsi',
+    url: '/src/assets/images/service_business_strategy_1797171546231.jpg',
+  },
+  {
+    id: 'marketing',
+    label: 'Suuqgeyn Dhijitaal',
+    url: '/src/assets/images/service_digital_marketing_1797171547699.jpg',
+  },
+  {
+    id: 'finance',
+    label: 'Xisaabaad',
+    url: '/src/assets/images/job_07c460e6-009d-40b7-b5e4-2fe1dacd553c.jpg',
+  },
+  {
+    id: 'brand',
+    label: 'Summad & Naqshad',
+    url: '/src/assets/images/job_1b415b1c-9240-4de3-a2d2-c94a6ce7a6e9.jpg',
+  },
+  {
+    id: 'support',
+    label: 'Daryeel & CRM',
+    url: '/src/assets/images/job_5a2531a2-443a-4296-8f67-e253d15261c5.jpg',
+  },
+];
 
 const BUNDLED_JOB_IMAGE_FALLBACKS: Record<string, string> = {
   'job_3493bcd6-6315-4f38-ab72-1ec2d68d9b38':
@@ -215,6 +249,12 @@ function readLegacyFsStringArray(val: FsVal | undefined): string[] {
 }
 
 const jobImageFallbackCache = new Map<string, Promise<string | null>>();
+const jobImageResolvedSync = new Map<string, string>();
+
+export function getCachedJobImageUrl(imageUrl?: string): string | undefined {
+  if (!imageUrl) return undefined;
+  return jobImageResolvedSync.get(imageUrl) ?? imageUrl;
+}
 
 export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | null> {
   if (!imageUrl.startsWith('/api/job-images/')) {
@@ -309,6 +349,8 @@ export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | n
   const guardedTask = task.then((result) => {
     if (!result) {
       jobImageFallbackCache.delete(imageId);
+    } else {
+      jobImageResolvedSync.set(imageUrl, result);
     }
     return result;
   });
@@ -318,17 +360,14 @@ export function resolveJobImageFallbackUrl(imageUrl: string): Promise<string | n
 }
 
 async function resolveStaticServiceImages(list: ServicePackage[]): Promise<ServicePackage[]> {
-  return Promise.all(
+  await Promise.all(
     list.map(async (svc) => {
       if (svc.imageUrl?.startsWith('/api/job-images/')) {
-        const fallbackUrl = await resolveJobImageFallbackUrl(svc.imageUrl);
-        if (fallbackUrl) {
-          return { ...svc, imageUrl: fallbackUrl };
-        }
+        await resolveJobImageFallbackUrl(svc.imageUrl);
       }
-      return svc;
     }),
   );
+  return list;
 }
 
 async function fetchServicesFromLegacyReadonly(): Promise<ServicePackage[] | null> {
@@ -587,23 +626,45 @@ export async function uploadJobImage(
     handleFirestoreError(err, OperationType.WRITE, `job_images/${imageId}`);
   }
 
-  jobImageFallbackCache.set(imageId, Promise.resolve(`data:${mimeType};base64,${base64}`));
-  return `/api/job-images/${imageId}`;
+  const resolvedDataUrl = `data:${mimeType};base64,${base64}`;
+  const publicUrl = `/api/job-images/${imageId}`;
+  jobImageResolvedSync.set(publicUrl, resolvedDataUrl);
+  jobImageFallbackCache.set(imageId, Promise.resolve(resolvedDataUrl));
+  return publicUrl;
+}
+
+function isSafeServiceImageUrl(url: string): boolean {
+  if (!url) return true;
+  if (
+    url.startsWith('/api/job-images/') ||
+    url.startsWith('/uploads/') ||
+    url.startsWith('/src/assets/')
+  ) {
+    return !url.includes('..');
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function validateServiceMutationInput(payload: ServiceMutationPayload): void {
   const title = payload.title.trim();
   const subtitle = payload.subtitle.trim();
   const description = payload.description.trim();
+  const categoryLabel = (payload.categoryLabel || '').trim();
   const durationDays = payload.durationDays.trim();
   const expertName = payload.expertName.trim();
+  const imageUrl = (payload.imageUrl || '').trim();
   const price = Number(payload.price);
 
   if (title.length < 2 || title.length > 120) {
-    throw new Error('Magaca shaqada waa inuu ahaadaa 2 ilaa 120 xaraf.');
+    throw new Error('Cinwaanka shaqada waa inuu ahaadaa 2 ilaa 120 xaraf.');
   }
   if (subtitle.length < 2 || subtitle.length > 140) {
-    throw new Error('Cinwaanka kooban waa inuu ahaadaa 2 ilaa 140 xaraf.');
+    throw new Error('Magaca shirkadda / qaybta waa inuu ahaadaa 2 ilaa 140 xaraf.');
   }
   if (description.length < 5 || description.length > 1000) {
     throw new Error('Faahfaahinta shaqada waa inay ahaataa 5 ilaa 1000 xaraf.');
@@ -611,14 +672,36 @@ function validateServiceMutationInput(payload: ServiceMutationPayload): void {
   if (!['maamul', 'ganacsi', 'suuqgeyn'].includes(payload.category)) {
     throw new Error('Dooro qayb sax ah (maamul, ganacsi, ama suuqgeyn).');
   }
+  if (categoryLabel && (categoryLabel.length < 2 || categoryLabel.length > 60)) {
+    throw new Error('Magaca qaybta shaqada waa inuu ahaadaa 2 ilaa 60 xaraf.');
+  }
   if (!Number.isFinite(price) || price < 1 || price > 50000) {
-    throw new Error('Qiimaha waa inuu u dhexeeyaa $1 iyo $50,000.');
+    throw new Error('Qiimaha / mushaharka waa inuu u dhexeeyaa $1 iyo $50,000.');
   }
   if (durationDays.length < 2 || durationDays.length > 32) {
-    throw new Error('Fadlan geli muddada shaqada (tusaale: 3 maalmood).');
+    throw new Error('Fadlan dooro nooca shaqada ama muddada.');
   }
   if (expertName.length < 2 || expertName.length > 80) {
-    throw new Error('Fadlan geli magaca khabiirka.');
+    throw new Error('Fadlan geli goobta shaqada ama magaca khabiirka.');
+  }
+  if (imageUrl && !isSafeServiceImageUrl(imageUrl)) {
+    throw new Error('Cinwaanka sawirka ma ansaxna (isticmaal sawir soo gelis ama https://).');
+  }
+}
+
+async function ensurePrimaryServicesSeededForAdmin(): Promise<void> {
+  try {
+    const existing = await getDocs(query(collection(db, 'services'), limit(1)));
+    if (!existing.empty) return;
+    const legacy = await fetchServicesFromLegacyReadonly();
+    const seedList = legacy && legacy.length > 0 ? legacy : SERVICE_PACKAGES;
+    await Promise.all(
+      seedList.map((svc, idx) =>
+        setDoc(doc(db, 'services', svc.id), buildServiceDocPayload(svc, idx)),
+      ),
+    );
+  } catch {
+    // Proceed with direct write if seeding check is skipped
   }
 }
 
@@ -652,13 +735,16 @@ export async function createServiceItem(
     }
   }
 
+  await ensurePrimaryServicesSeededForAdmin();
+
   const created: ServicePackage = {
     id: sanitizeSlugId(payload.title),
     title: payload.title.trim(),
     subtitle: payload.subtitle.trim(),
     description: payload.description.trim(),
     category: payload.category,
-    categoryLabel: CATEGORY_LABELS[payload.category],
+    categoryLabel:
+      payload.categoryLabel?.trim() || CATEGORY_LABELS[payload.category],
     price: Math.round(payload.price),
     durationDays: payload.durationDays.trim(),
     expertName: payload.expertName.trim(),
@@ -712,13 +798,16 @@ export async function updateServiceItem(
     }
   }
 
+  await ensurePrimaryServicesSeededForAdmin();
+
   const updated: ServicePackage = {
     id,
     title: payload.title.trim(),
     subtitle: payload.subtitle.trim(),
     description: payload.description.trim(),
     category: payload.category,
-    categoryLabel: CATEGORY_LABELS[payload.category],
+    categoryLabel:
+      payload.categoryLabel?.trim() || CATEGORY_LABELS[payload.category],
     price: Math.round(payload.price),
     durationDays: payload.durationDays.trim(),
     expertName: payload.expertName.trim(),
@@ -763,6 +852,8 @@ export async function deleteServiceItem(
       throw err;
     }
   }
+
+  await ensurePrimaryServicesSeededForAdmin();
 
   try {
     await deleteDoc(doc(db, 'services', id));

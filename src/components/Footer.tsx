@@ -1,3 +1,4 @@
+import { Phone } from 'lucide-react';
 import { AppView } from './Header';
 
 interface FooterProps {
@@ -13,13 +14,20 @@ export function Footer({ onNavigate }: FooterProps) {
   return (
     <footer className="bg-surface-container-lowest border-t border-outline-variant py-6">
       <div className="max-w-6xl mx-auto px-4 sm:px-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="flex flex-col gap-0.5">
+        <div className="flex flex-col gap-1">
           <span className="font-headline text-base font-bold text-on-surface">
             Online business
           </span>
           <p className="text-xs sm:text-sm text-on-surface-variant">
             Madasha casriga ah ee dalabka shaqooyinka maamulka, ganacsiga, iyo suuqgeynta.
           </p>
+          <a
+            href="tel:619577978"
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-primary hover:underline w-fit pt-0.5"
+          >
+            <Phone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Kala soo xiriir: 619577978</span>
+          </a>
         </div>
 
         <div className="flex flex-wrap items-center gap-5">

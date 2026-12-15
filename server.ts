@@ -528,6 +528,8 @@ function validateServicePayload(body: unknown): {
   const description =
     typeof input.description === 'string' ? input.description.trim() : '';
   const category = input.category as ServiceCategory;
+  const rawCategoryLabel =
+    typeof input.categoryLabel === 'string' ? input.categoryLabel.trim() : '';
   const price = Number(input.price);
   const durationDays =
     typeof input.durationDays === 'string' ? input.durationDays.trim() : '';
@@ -556,6 +558,9 @@ function validateServicePayload(body: unknown): {
   if (!['maamul', 'ganacsi', 'suuqgeyn'].includes(category)) {
     return { valid: false, error: 'Dooro qayb sax ah (maamul, ganacsi, ama suuqgeyn).' };
   }
+  if (rawCategoryLabel && (rawCategoryLabel.length < 2 || rawCategoryLabel.length > 60)) {
+    return { valid: false, error: 'Magaca qaybta shaqada waa inuu ahaadaa 2 ilaa 60 xaraf.' };
+  }
   if (!Number.isFinite(price) || price < 1 || price > 50000) {
     return { valid: false, error: 'Qiimaha waa inuu u dhexeeyaa $1 iyo $50,000.' };
   }
@@ -576,7 +581,7 @@ function validateServicePayload(body: unknown): {
       subtitle,
       description,
       category,
-      categoryLabel: CATEGORY_LABELS[category],
+      categoryLabel: rawCategoryLabel || CATEGORY_LABELS[category],
       price: Math.round(price),
       durationDays,
       expertName,

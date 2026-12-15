@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { CATEGORY_OPTIONS } from '../services/catalogService';
-import { ServiceCategory, ServicePackage } from '../types/order';
+import { ServicePackage } from '../types/order';
 import { ServiceCard } from './ServiceCard';
 
 interface CatalogPageProps {
@@ -16,13 +16,40 @@ export function CatalogPage({
   onSelectService,
 }: CatalogPageProps) {
   const [searchQuery, setSearchQuery] = useState(initialSearch);
-  const [activeCategory, setActiveCategory] = useState<'all' | ServiceCategory>('all');
+  const [activeCategory, setActiveCategory] = useState<string>('all');
+
+  const categoryTabs = useMemo(() => {
+    const tabs: Array<{ id: string; label: string }> = [
+      { id: 'all', label: 'Dhammaan' },
+    ];
+    const seenLabels = new Set<string>();
+
+    for (const opt of CATEGORY_OPTIONS) {
+      if (opt.id === 'all') continue;
+      const key = opt.label.trim().toLowerCase();
+      seenLabels.add(key);
+      tabs.push({ id: key, label: opt.label });
+    }
+
+    for (const svc of services) {
+      const label = (svc.categoryLabel || '').trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (!seenLabels.has(key)) {
+        seenLabels.add(key);
+        tabs.push({ id: key, label });
+      }
+    }
+
+    return tabs;
+  }, [services]);
 
   const filteredServices = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return services.filter((pkg) => {
+      const pkgLabelKey = (pkg.categoryLabel || '').trim().toLowerCase();
       const matchesCat =
-        activeCategory === 'all' || pkg.category === activeCategory;
+        activeCategory === 'all' || pkgLabelKey === activeCategory;
       const matchesQuery =
         q === '' ||
         pkg.title.toLowerCase().includes(q) ||
@@ -75,7 +102,7 @@ export function CatalogPage({
               role="tablist"
               aria-label="Qaybaha adeegyada"
             >
-              {CATEGORY_OPTIONS.map((cat) => {
+              {categoryTabs.map((cat) => {
                 const isSelected = activeCategory === cat.id;
                 return (
                   <button
