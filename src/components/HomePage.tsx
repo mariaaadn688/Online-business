@@ -2,8 +2,6 @@ import { FormEvent, useState } from 'react';
 import {
   ArrowRight,
   Search,
-  ShieldCheck,
-  Users,
 } from 'lucide-react';
 import { ServicePackage } from '../types/order';
 import { AppView } from './Header';
@@ -38,9 +36,16 @@ export function HomePage({
       <section className="bg-background py-8 md:py-11">
         <div className="max-w-6xl mx-auto px-4 sm:px-5 grid grid-cols-1 lg:grid-cols-12 gap-7 items-center">
           <div className="lg:col-span-6 flex flex-col justify-center gap-4">
-            <p className="text-xs font-semibold tracking-wide text-primary">
-              Khubaro diyaar ah maanta · Adeegyo ganacsi oo la hubiyey
-            </p>
+            <div className="flex items-center gap-3">
+              <img
+                src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+                alt="Online business logo"
+                className="h-11 sm:h-12 w-auto object-contain rounded-lg bg-white border border-outline-variant p-1 shrink-0"
+              />
+              <p className="text-xs font-semibold tracking-wide text-primary">
+                Khubaro diyaar ah maanta · Adeegyo ganacsi oo la hubiyey
+              </p>
+            </div>
 
             <h1 className="font-headline text-2xl sm:text-3xl lg:text-4xl font-extrabold text-on-surface leading-[1.15] tracking-tight text-balance">
               Shaqooyinka ganacsigaaga si degdeg ah u dalbo
@@ -120,8 +125,12 @@ export function HomePage({
                   />
                 </div>
               ) : (
-                <div className="w-full py-16 bg-surface-container-low flex flex-col items-center justify-center gap-3 p-8 text-center">
-                  <Users className="w-10 h-10 text-primary" aria-hidden="true" />
+                <div className="w-full py-12 bg-white flex flex-col items-center justify-center gap-3 p-8 text-center">
+                  <img
+                    src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+                    alt="Online business logo"
+                    className="h-24 w-auto object-contain"
+                  />
                   <p className="font-headline text-lg font-bold text-on-surface">
                     Kooxaha khubarada ee Online business
                   </p>
@@ -130,9 +139,11 @@ export function HomePage({
 
               <div className="p-4 bg-surface-container-lowest border-t border-outline-variant flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <span className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-secondary-container text-on-secondary-container shrink-0">
-                    <ShieldCheck className="w-4 h-4 text-primary" aria-hidden="true" />
-                  </span>
+                  <img
+                    src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+                    alt="Online business"
+                    className="h-10 w-auto object-contain rounded-md bg-white border border-outline-variant/60 px-1 py-0.5 shrink-0"
+                  />
                   <div className="flex flex-col">
                     <span className="text-sm font-semibold text-on-surface">
                       Kooxaha la hubiyey

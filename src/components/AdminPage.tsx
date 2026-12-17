@@ -741,7 +741,12 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
     return (
       <div className="bg-surface min-h-[calc(100vh-120px)] py-8 px-4 sm:px-5 flex items-center justify-center">
         <div className="max-w-md w-full bg-surface-container-lowest border border-outline-variant rounded-2xl p-5 sm:p-6 flex flex-col gap-5">
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
+            <img
+              src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+              alt="Online business logo"
+              className="h-14 w-auto object-contain rounded-lg bg-white border border-outline-variant p-1 self-start"
+            />
             <span className="text-xs font-semibold text-primary">
               Qaybta Maamulka oo keliya
             </span>
@@ -785,16 +790,23 @@ export function AdminPage({ services, onRefreshServices }: AdminPageProps) {
       <div className="max-w-6xl mx-auto px-4 sm:px-5 flex flex-col gap-5">
         {/* Admin Top Header */}
         <div className="bg-surface-container-lowest border border-outline-variant rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-col gap-1">
-            <h1 className="font-headline text-2xl font-bold text-on-surface">
-              Maamulka — Diwaanka &amp; Shaqooyinka
-            </h1>
-            <p className="text-xs sm:text-sm text-on-surface-variant">
-              Waxaad ku jirtaa:{' '}
-              <span className="font-semibold text-primary">
-                Gmail-ka Maamulka
-              </span>
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+              alt="Online business logo"
+              className="h-12 w-auto object-contain rounded-lg bg-white border border-outline-variant p-0.5 shrink-0"
+            />
+            <div className="flex flex-col gap-0.5">
+              <h1 className="font-headline text-xl sm:text-2xl font-bold text-on-surface">
+                Maamulka — Diwaanka &amp; Shaqooyinka
+              </h1>
+              <p className="text-xs sm:text-sm text-on-surface-variant">
+                Waxaad ku jirtaa:{' '}
+                <span className="font-semibold text-primary">
+                  Gmail-ka Maamulka
+                </span>
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

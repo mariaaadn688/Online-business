@@ -113,16 +113,23 @@ export function OrderModal({ service, services, onClose }: OrderModalProps) {
     >
       <div className="bg-surface-container-lowest border border-outline-variant rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-xl">
         <div className="sticky top-0 z-10 bg-surface-container-lowest border-b border-outline-variant px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3">
-          <div className="flex flex-col">
-            <span className="text-xs font-semibold text-primary">
-              {service.categoryLabel} · {service.durationDays}
-            </span>
-            <h2
-              id="order-modal-title"
-              className="font-headline text-base sm:text-lg font-bold text-on-surface"
-            >
-              {confirmedOrder ? 'Dalabkaaga waa la diiwaangeliyey' : service.title}
-            </h2>
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+              alt="Online business logo"
+              className="h-10 w-auto object-contain rounded-md bg-white border border-outline-variant/70 px-1 py-0.5 shrink-0"
+            />
+            <div className="flex flex-col min-w-0">
+              <span className="text-xs font-semibold text-primary">
+                {service.categoryLabel} · {service.durationDays}
+              </span>
+              <h2
+                id="order-modal-title"
+                className="font-headline text-base sm:text-lg font-bold text-on-surface truncate"
+              >
+                {confirmedOrder ? 'Dalabkaaga waa la diiwaangeliyey' : service.title}
+              </h2>
+            </div>
           </div>
           <button
             type="button"

@@ -14,10 +14,17 @@ export function Footer({ onNavigate }: FooterProps) {
   return (
     <footer className="bg-surface-container-lowest border-t border-outline-variant py-6">
       <div className="max-w-6xl mx-auto px-4 sm:px-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <span className="font-headline text-base font-bold text-on-surface">
-            Online business
-          </span>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+              alt="Online business logo"
+              className="h-10 w-auto object-contain rounded-md bg-white border border-outline-variant/60 px-1 py-0.5 shrink-0"
+            />
+            <span className="font-headline text-base font-bold text-on-surface">
+              Online business
+            </span>
+          </div>
           <p className="text-xs sm:text-sm text-on-surface-variant">
             Madasha casriga ah ee dalabka shaqooyinka maamulka, ganacsiga, iyo suuqgeynta.
           </p>

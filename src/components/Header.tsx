@@ -32,23 +32,11 @@ export function Header({ activeView, onNavigate }: HeaderProps) {
           onClick={() => handleNav('home')}
           className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left focus-visible:outline-2 focus-visible:outline-primary rounded-md"
         >
-          <span className="inline-flex items-center justify-center w-9 h-9 rounded-md bg-primary text-on-primary shrink-0">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path
-                d="M4 7C4 5.34315 5.34315 4 7 4H17C18.6569 4 20 5.34315 20 7V11H14C12.3431 11 11 12.3431 11 14V20H7C5.34315 20 4 18.6569 4 17V7Z"
-                fill="currentColor"
-              />
-              <rect
-                x="13"
-                y="13"
-                width="7"
-                height="7"
-                rx="2"
-                fill="currentColor"
-                fillOpacity="0.55"
-              />
-            </svg>
-          </span>
+          <img
+            src="/assets/aistudio/376f2aa4-1050-40a1-b6c4-e868bd74aea3_d1120cc7.jpeg"
+            alt="Online business logo"
+            className="h-10 md:h-11 w-auto object-contain rounded-md bg-white border border-outline-variant/60 px-1 py-0.5 shrink-0"
+          />
           <span className="font-headline text-base md:text-lg font-bold text-on-surface tracking-tight">
             Online business
           </span>
